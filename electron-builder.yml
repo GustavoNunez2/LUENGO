@@ -1,0 +1,42 @@
+appId: com.luengo.audiosuite
+productName: Luengo Audio Suite
+copyright: Copyright © 2026 Luengo Audio Engineering
+
+directories:
+  output: release
+  buildResources: build
+
+files:
+  - dist/**/*
+  - dist-electron/**/*
+  - package.json
+
+asar: true
+
+win:
+  target:
+    - target: nsis
+      arch:
+        - x64
+  icon: build/icon.ico
+  artifactName: "Luengo-Audio-Suite-Setup-${version}.${ext}"
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowElevation: true
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: "Luengo Audio Suite"
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  installerHeaderIcon: build/icon.ico
+  deleteAppDataOnUninstall: false
+  runAfterFinish: true
+
+publish:
+  - provider: github
+    owner: GustavoNunez2
+    repo: luengo-audio-suite
+    releaseType: release
