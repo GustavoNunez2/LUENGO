@@ -7,17 +7,25 @@ import {
   UnifiedTrackResult,
 } from '../../../shared/types';
 import { fetchJson, fetchText } from '../httpClient';
+import { SettingsStore } from '../settingsStore';
 import { DeezerProvider } from './deezerProvider';
 import { ItunesProvider } from './itunesProvider';
 import { MusicBrainzProvider } from './musicBrainzProvider';
+import { SpotifyProvider } from './spotifyProvider';
 import { detectPlatformFromUrlOrExtractor, YtDlpProvider } from './ytdlpProvider';
 
 export class MetaSearchService {
   private deezer = new DeezerProvider();
   private itunes = new ItunesProvider();
   private musicBrainz = new MusicBrainzProvider();
+  private spotify: SpotifyProvider;
 
-  constructor(private ytdlp: YtDlpProvider) {}
+  constructor(
+    private ytdlp: YtDlpProvider,
+    settingsStore: SettingsStore
+  ) {
+    this.spotify = new SpotifyProvider(settingsStore);
+  }
 
   public async searchUnified(
     rawQuery: string,
@@ -39,8 +47,8 @@ export class MetaSearchService {
       return this.resolveUrlQuery(query, providerStatus);
     }
 
-    // Parallel multi-provider search with decoupled fault tolerance
-    const tasks: Array<Promise<{ name: string; items: UnifiedTrackResult[] }>> = [];
+    const catalogTasks: Array<Promise<{ name: string; items: UnifiedTrackResult[] }>> = [];
+    let extractorTask: Promise<{ name: string; items: UnifiedTrackResult[] }> | null = null;
 
     const wrapProvider = async (
       name: string,
@@ -67,33 +75,139 @@ export class MetaSearchService {
     };
 
     if (mode === 'unified' || mode === 'catalog') {
-      tasks.push(wrapProvider('deezer', () => this.deezer.searchTracks(query, 12)));
-      tasks.push(wrapProvider('itunes', () => this.itunes.searchTracks(query, 12)));
-      tasks.push(wrapProvider('musicbrainz', () => this.musicBrainz.searchRecordings(query, 6)));
-    }
-
-    if (mode === 'unified' || mode === 'extractors') {
-      tasks.push(
-        wrapProvider('yt-dlp', () => this.ytdlp.searchMultiExtractors(query, 5))
+      if (this.spotify.hasClientCredentials()) {
+        catalogTasks.push(
+          wrapProvider('spotify', () => this.spotify.searchTracksOfficial(query, 12))
+        );
+      }
+      catalogTasks.push(
+        wrapProvider('deezer', () => this.deezer.searchTracks(query, 12))
+      );
+      catalogTasks.push(
+        wrapProvider('itunes', () => this.itunes.searchTracks(query, 12))
+      );
+      catalogTasks.push(
+        wrapProvider('musicbrainz', () => this.musicBrainz.searchRecordings(query, 6))
       );
     }
 
-    const groups = await Promise.all(tasks);
-    const merged = this.deduplicateAndMergeCatalog(groups.flatMap((g) => g.items));
+    if (mode === 'unified' || mode === 'extractors') {
+      extractorTask = wrapProvider('yt-dlp', () =>
+        this.ytdlp.searchMultiExtractors(query, 5)
+      );
+    }
+
+    const [catalogGroups, extractorGroup] = await Promise.all([
+      Promise.all(catalogTasks),
+      extractorTask ?? Promise.resolve({ name: 'yt-dlp', items: [] }),
+    ]);
+
+    const mergedCatalog = this.deduplicateAndMergeCatalog(
+      catalogGroups.flatMap((g) => g.items)
+    );
+
+    // Zero-key public Spotify cross-platform enrichment (Songlink / Odesli) when direct Spotify keys aren't set
+    if (
+      (mode === 'unified' || mode === 'catalog') &&
+      !this.spotify.hasClientCredentials() &&
+      mergedCatalog.length > 0
+    ) {
+      const tSp = Date.now();
+      const matchedSp = await this.spotify.enrichCatalogResultsWithPublicSpotifyLinks(
+        mergedCatalog,
+        5
+      );
+      providerStatus['spotify'] = {
+        ok: true,
+        count: matchedSp,
+        latencyMs: Date.now() - tSp,
+      };
+    }
+
+    // Cross-link & interleave direct extractor streams (YouTube, SoundCloud, Bandcamp) so all platforms are visible near the top!
+    const combinedResults = this.mergeAndInterleaveExtractors(
+      mergedCatalog,
+      extractorGroup.items
+    );
 
     return {
       query,
       isSmartMatchUrl: false,
-      results: merged,
+      results: combinedResults,
       providerStatus,
     };
   }
 
-  /**
-   * Resolves pasted URLs:
-   * - Closed streaming URLs (Spotify, Apple Music, Deezer): extracts public metadata, enriches ISRC/BPM/Cover, and runs Smart Match across downloadable audio sources.
-   * - Direct downloadable URLs (YouTube, YT Music, SoundCloud, Bandcamp, Mixcloud, etc.): extracts exact metadata via yt-dlp + optional catalog metadata enrichment.
-   */
+  private mergeAndInterleaveExtractors(
+    catalogItems: UnifiedTrackResult[],
+    extractorItems: UnifiedTrackResult[]
+  ): UnifiedTrackResult[] {
+    if (catalogItems.length === 0) return extractorItems;
+    if (extractorItems.length === 0) return catalogItems;
+
+    const norm = (s: string) =>
+      s
+        .toLowerCase()
+        .normalize('NFD')
+        .replace(/[\u0300-\u036f]/g, '')
+        .replace(/[^a-z0-9]/g, '');
+
+    const standaloneExtractors: UnifiedTrackResult[] = [];
+
+    for (const extItem of extractorItems) {
+      const extArtist = norm(extItem.metadata.artist);
+      const extTitle = norm(extItem.metadata.title);
+
+      // Check if this YouTube / Bandcamp / SoundCloud track matches a catalog track
+      const matchingCat = catalogItems.find((cat) => {
+        const cArtist = norm(cat.metadata.artist);
+        const cTitle = norm(cat.metadata.title);
+        if (!cArtist || !cTitle) return false;
+        const sameTitle =
+          extTitle === cTitle ||
+          (cTitle.length >= 5 && extTitle.includes(cTitle) && !extTitle.includes('remix'));
+        const sameArtist =
+          extArtist.includes(cArtist) || cArtist.includes(extArtist);
+        return sameTitle && sameArtist;
+      });
+
+      if (matchingCat) {
+        for (const b of extItem.providerBadges) {
+          if (!matchingCat.providerBadges.includes(b)) {
+            matchingCat.providerBadges.push(b);
+          }
+        }
+        // Prefer Bandcamp or YouTube as instant pre-linked directStreamUrl over SoundCloud
+        if (
+          !matchingCat.directStreamUrl ||
+          extItem.originPlatform === 'bandcamp' ||
+          (extItem.originPlatform === 'youtube' &&
+            matchingCat.directStreamUrl.includes('soundcloud.com'))
+        ) {
+          matchingCat.directStreamUrl = extItem.directStreamUrl;
+        }
+      }
+
+      // Also keep the direct extractor card itself so users filtering by YouTube / SoundCloud / Bandcamp see all direct streams!
+      standaloneExtractors.push(extItem);
+    }
+
+    // Interleave: every 2 catalog items, insert 1 direct extractor item so YouTube/SoundCloud/Bandcamp appear on screen immediately
+    const finalOut: UnifiedTrackResult[] = [];
+    let cIdx = 0;
+    let eIdx = 0;
+
+    while (cIdx < catalogItems.length || eIdx < standaloneExtractors.length) {
+      if (cIdx < catalogItems.length) finalOut.push(catalogItems[cIdx++]);
+      if (cIdx < catalogItems.length) finalOut.push(catalogItems[cIdx++]);
+      if (eIdx < standaloneExtractors.length) {
+        finalOut.push(standaloneExtractors[eIdx++]);
+      }
+    }
+
+    return finalOut;
+  }
+
   private async resolveUrlQuery(
     url: string,
     providerStatus: SearchResponse['providerStatus']
@@ -119,10 +233,12 @@ export class MetaSearchService {
         latencyMs: Date.now() - t0,
       };
 
-      // Lookup preview URL from Deezer/iTunes if closed link didn't provide one
       let previewUrl: string | undefined;
       try {
-        const dz = await this.deezer.searchTracks(`${enriched.artist} ${enriched.title}`, 2);
+        const dz = await this.deezer.searchTracks(
+          `${enriched.artist} ${enriched.title}`,
+          2
+        );
         previewUrl = dz[0]?.previewUrl;
       } catch {
         // optional
@@ -152,7 +268,6 @@ export class MetaSearchService {
       };
     }
 
-    // Direct downloadable URL (YouTube, YT Music, SoundCloud, Bandcamp, Mixcloud, etc.)
     const t0 = Date.now();
     const directTrack = await this.ytdlp.resolveDirectUrl(url);
     directTrack.metadata = await this.enrichMetadata(directTrack.metadata);
@@ -190,7 +305,17 @@ export class MetaSearchService {
   }
 
   private async extractSpotifyPublicMetadata(url: string): Promise<TrackMetadata> {
-    // 1. Public Spotify oEmbed endpoint (no API key needed)
+    // 0. If official credentials exist and URL contains /track/{id}, query official API first for exact ISRC + duration!
+    const idMatch = /\/track\/([a-zA-Z0-9]+)/.exec(url);
+    if (idMatch && this.spotify.hasClientCredentials()) {
+      try {
+        const official = await this.spotify.getTrackByIdOfficial(idMatch[1]);
+        if (official) return official.metadata;
+      } catch {
+        // fallback to public oEmbed
+      }
+    }
+
     let title = '';
     let artist = '';
     let coverUrl: string | undefined;
@@ -210,7 +335,6 @@ export class MetaSearchService {
       // continue to OpenGraph fallback
     }
 
-    // 2. Public OpenGraph meta tags on track page for artist, duration & release date
     try {
       const html = await fetchText(url, { timeoutMs: 8500 });
       const ogTitle = this.extractMetaContent(html, 'og:title');
@@ -228,9 +352,11 @@ export class MetaSearchService {
         releaseDate = releaseMeta.slice(0, 10);
       }
 
-      // Spotify og:description typically formats as: "Artist · Song · 2023" or "Artist · Album · Song · 2023"
       if (ogDesc) {
-        const parts = ogDesc.split('·').map((s) => s.trim()).filter(Boolean);
+        const parts = ogDesc
+          .split('·')
+          .map((s) => s.trim())
+          .filter(Boolean);
         if (parts.length >= 1) {
           artist = parts[0];
         }
@@ -239,7 +365,6 @@ export class MetaSearchService {
       if (!artist) {
         const pageTitleMatch = /<title>([^<]+)<\/title>/i.exec(html);
         if (pageTitleMatch) {
-          // e.g. "Track Name - song and lyrics by Artist Name | Spotify"
           const byMatch = /-\s*song(?:\s+and\s+lyrics)?\s+by\s+([^|]+)\|/i.exec(
             pageTitleMatch[1]
           );
@@ -251,7 +376,9 @@ export class MetaSearchService {
     }
 
     if (!title) {
-      throw new Error('No se pudieron extraer los metadatos públicos del enlace de Spotify');
+      throw new Error(
+        'No se pudieron extraer los metadatos públicos del enlace de Spotify'
+      );
     }
 
     return {
@@ -262,6 +389,7 @@ export class MetaSearchService {
       coverUrl,
       durationSec,
       sourceUrl: url,
+      spotifyUrl: url,
     };
   }
 
@@ -270,7 +398,6 @@ export class MetaSearchService {
     const countryMatch = /^\/([a-z]{2})\//i.exec(parsed.pathname);
     const country = countryMatch ? countryMatch[1] : 'us';
 
-    // Track ID is either ?i=123456789 (inside album URL) or last numeric segment of /song/.../123456789
     const queryTrackId = parsed.searchParams.get('i');
     const pathIdMatch = /\/(\d{6,})(?:$|\?)/.exec(parsed.pathname);
     const trackId = queryTrackId || (pathIdMatch ? pathIdMatch[1] : null);
@@ -285,12 +412,14 @@ export class MetaSearchService {
       }
     }
 
-    // Fallback to OpenGraph tags on Apple Music web page
     const html = await fetchText(url, { timeoutMs: 8500 });
-    const ogTitle = this.extractMetaContent(html, 'og:title') || 'Apple Music Track';
+    const ogTitle =
+      this.extractMetaContent(html, 'og:title') || 'Apple Music Track';
     const ogImage = this.extractMetaContent(html, 'og:image');
-    // Often "Song Title by Artist Name on Apple Music"
-    const clean = this.decodeHtmlEntities(ogTitle).replace(/\s+on\s+Apple\s+Music$/i, '');
+    const clean = this.decodeHtmlEntities(ogTitle).replace(
+      /\s+on\s+Apple\s+Music$/i,
+      ''
+    );
     const byParts = clean.split(/\s+by\s+/i);
 
     return {
@@ -354,32 +483,47 @@ export class MetaSearchService {
     const bestDz = dzResults[0]?.metadata;
     const bestIt = itResults[0]?.metadata;
 
-    // Prefer highest-res cover (iTunes 1200x1200 or Deezer XL 1000x1000)
     merged.coverUrl =
       bestIt?.coverUrl || bestDz?.coverUrl || merged.coverUrl || mbPatch?.coverUrl;
     merged.album = merged.album || bestIt?.album || bestDz?.album || mbPatch?.album;
     merged.albumArtist =
-      merged.albumArtist || bestIt?.albumArtist || bestDz?.albumArtist || merged.artist;
+      merged.albumArtist ||
+      bestIt?.albumArtist ||
+      bestDz?.albumArtist ||
+      merged.artist;
     merged.genre = merged.genre || bestIt?.genre || mbPatch?.genre;
     merged.releaseDate =
-      merged.releaseDate || bestDz?.releaseDate || bestIt?.releaseDate || mbPatch?.releaseDate;
+      merged.releaseDate ||
+      bestDz?.releaseDate ||
+      bestIt?.releaseDate ||
+      mbPatch?.releaseDate;
     merged.year =
       merged.year ||
       (merged.releaseDate ? merged.releaseDate.slice(0, 4) : undefined) ||
       bestIt?.year ||
       bestDz?.year;
     merged.trackNumber =
-      merged.trackNumber || bestIt?.trackNumber || bestDz?.trackNumber || mbPatch?.trackNumber;
-    merged.totalTracks = merged.totalTracks || bestIt?.totalTracks || mbPatch?.totalTracks;
+      merged.trackNumber ||
+      bestIt?.trackNumber ||
+      bestDz?.trackNumber ||
+      mbPatch?.trackNumber;
+    merged.totalTracks =
+      merged.totalTracks || bestIt?.totalTracks || mbPatch?.totalTracks;
     merged.discNumber =
-      merged.discNumber || bestIt?.discNumber || bestDz?.discNumber || mbPatch?.discNumber;
+      merged.discNumber ||
+      bestIt?.discNumber ||
+      bestDz?.discNumber ||
+      mbPatch?.discNumber;
     merged.totalDiscs = merged.totalDiscs || bestIt?.totalDiscs;
     merged.isrc = merged.isrc || bestDz?.isrc || mbPatch?.isrc;
     merged.label = merged.label || mbPatch?.label;
     merged.onlineBpm = merged.onlineBpm || bestDz?.onlineBpm;
     merged.onlineGain = merged.onlineGain ?? bestDz?.onlineGain;
     merged.durationSec =
-      merged.durationSec || bestDz?.durationSec || bestIt?.durationSec || mbPatch?.durationSec;
+      merged.durationSec ||
+      bestDz?.durationSec ||
+      bestIt?.durationSec ||
+      mbPatch?.durationSec;
 
     return merged;
   }
@@ -393,10 +537,16 @@ export class MetaSearchService {
     return this.ytdlp.findSmartMatchCandidates(track.metadata);
   }
 
-  private deduplicateAndMergeCatalog(items: UnifiedTrackResult[]): UnifiedTrackResult[] {
+  private deduplicateAndMergeCatalog(
+    items: UnifiedTrackResult[]
+  ): UnifiedTrackResult[] {
     const map = new Map<string, UnifiedTrackResult>();
 
-    const makeKey = (m: TrackMetadata, kind: UnifiedTrackResult['kind'], id: string) => {
+    const makeKey = (
+      m: TrackMetadata,
+      kind: UnifiedTrackResult['kind'],
+      id: string
+    ) => {
       if (kind === 'direct_stream') return `direct:${id}`;
       if (m.isrc) return `isrc:${m.isrc.toUpperCase()}`;
       const norm = (s: string) =>
@@ -416,7 +566,6 @@ export class MetaSearchService {
         continue;
       }
 
-      // Merge richer fields from secondary catalog providers
       const em = existing.metadata;
       const im = item.metadata;
 
@@ -433,11 +582,10 @@ export class MetaSearchService {
         totalDiscs: em.totalDiscs || im.totalDiscs,
         label: em.label || im.label,
         isrc: em.isrc || im.isrc,
-        // Prefer 1200x1200 iTunes cover if available
-        coverUrl:
-          im.coverUrl?.includes('1200x1200')
-            ? im.coverUrl
-            : em.coverUrl || im.coverUrl,
+        spotifyUrl: em.spotifyUrl || im.spotifyUrl,
+        coverUrl: im.coverUrl?.includes('1200x1200')
+          ? im.coverUrl
+          : em.coverUrl || im.coverUrl,
         onlineBpm: em.onlineBpm || im.onlineBpm,
         onlineGain: em.onlineGain ?? im.onlineGain,
         durationSec: em.durationSec || im.durationSec,

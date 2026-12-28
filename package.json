@@ -1,8 +1,9 @@
 {
   "name": "luengo-audio-suite",
   "version": "1.0.0",
-  "description": "Suite Desktop profesional para búsqueda multi-fuente, análisis DSP (BPM/Key/Camelot/LUFS), descarga y etiquetado musical con auto-actualización perpetua.",
-  "author": "Luengo Audio Engineering",
+  "displayVersion": "1.0.0.0",
+  "description": "Luengo Music Downloader — Suite Desktop profesional creada por Gustavo Nuñez para búsqueda multi-fuente, análisis DSP (BPM/Key/Camelot/LUFS), descarga y etiquetado musical.",
+  "author": "Gustavo Nuñez",
   "license": "MIT",
   "main": "dist-electron/electron/main.js",
   "scripts": {

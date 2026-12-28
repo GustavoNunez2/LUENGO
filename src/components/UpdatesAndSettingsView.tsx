@@ -277,14 +277,16 @@ export const UpdatesAndSettingsView: React.FC<UpdatesAndSettingsViewProps> = ({
               </div>
               <div>
                 <h2 className="text-base font-bold text-white">
-                  Actualización del Programa Principal (.exe NSIS)
+                  Luengo Music Downloader — Programa Principal (.exe NSIS)
                 </h2>
                 <p className="text-xs text-slate-400">
-                  Versión actual instalada:{' '}
+                  Owner:{' '}
+                  <span className="font-semibold text-white">Gustavo Nuñez</span>{' '}
+                  • Versión instalada:{' '}
                   <span className="font-mono text-cyan-300">
-                    v{appUpdateState?.currentVersion || '1.0.0'}
+                    v{appUpdateState?.currentVersion || '1.0.0.0'}
                   </span>{' '}
-                  • Repositorio:{' '}
+                  • Repo:{' '}
                   <span className="font-mono text-slate-300">
                     {settings.githubOwner}/{settings.githubRepo}
                   </span>
@@ -333,7 +335,7 @@ export const UpdatesAndSettingsView: React.FC<UpdatesAndSettingsViewProps> = ({
 
           {appUpdateState?.status === 'not-available' && (
             <div className="bg-emerald-950/25 border border-emerald-500/30 rounded-xl p-3.5 text-xs text-emerald-300">
-              ✅ Ya tenés instalada la última versión publicada de Luengo Audio Suite.
+              ✅ Ya tenés instalada la última versión publicada de Luengo Music Downloader.
             </div>
           )}
 
@@ -600,6 +602,62 @@ export const UpdatesAndSettingsView: React.FC<UpdatesAndSettingsViewProps> = ({
               </span>
             </div>
           </label>
+        </div>
+
+        {/* Optional Official Spotify Developer API Credentials */}
+        <div className="bg-studio-850 border border-emerald-500/25 rounded-xl p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-xs font-semibold text-emerald-300">
+                Spotify Web API Oficial (Opcional — Para Búsqueda Directa de Catálogo Spotify)
+              </h3>
+              <p className="text-[11px] text-slate-400 mt-0.5">
+                Sin configurar esto ya podés pegar cualquier URL de Spotify y ver enlaces cruzados vía Songlink. Si agregás un Client ID y Secret gratuitos de developer.spotify.com, las búsquedas por texto consultarán directamente el catálogo completo de Spotify en ~180ms.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() =>
+                window.luengoApi.openExternalUrl(
+                  'https://developer.spotify.com/dashboard'
+                )
+              }
+              className="px-3 py-1.5 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 text-emerald-300 border border-emerald-500/30 text-[11px] font-semibold transition"
+            >
+              Abrir Spotify Dashboard
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div>
+              <label className="text-[11px] text-slate-400 block mb-1">
+                Spotify Client ID
+              </label>
+              <input
+                type="text"
+                value={settings.spotifyClientId || ''}
+                onChange={(e) =>
+                  onUpdateSettings({ spotifyClientId: e.target.value })
+                }
+                placeholder="ej: a1b2c3d4e5f6..."
+                className="w-full bg-studio-950 border border-studio-700 rounded-lg px-3 py-2 text-xs font-mono text-white focus:outline-none focus:border-emerald-400"
+              />
+            </div>
+            <div>
+              <label className="text-[11px] text-slate-400 block mb-1">
+                Spotify Client Secret
+              </label>
+              <input
+                type="password"
+                value={settings.spotifyClientSecret || ''}
+                onChange={(e) =>
+                  onUpdateSettings({ spotifyClientSecret: e.target.value })
+                }
+                placeholder="••••••••••••••••••••"
+                className="w-full bg-studio-950 border border-studio-700 rounded-lg px-3 py-2 text-xs font-mono text-white focus:outline-none focus:border-emerald-400"
+              />
+            </div>
+          </div>
         </div>
 
         {/* GitHub Repository Config for Auto-Updater */}

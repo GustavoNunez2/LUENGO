@@ -14,6 +14,14 @@ import { YtDlpProvider } from './services/providers/ytdlpProvider';
 import { SettingsStore } from './services/settingsStore';
 import { AudioTagger } from './services/tagger';
 
+// Prevent unexpected async errors from popping blocking OS dialogs
+process.on('uncaughtException', (err) => {
+  console.error('[Luengo Main UncaughtException]:', err);
+});
+process.on('unhandledRejection', (reason) => {
+  console.error('[Luengo Main UnhandledRejection]:', reason);
+});
+
 // Register custom media protocol before app is ready for streaming local audio files in mini-player
 protocol.registerSchemesAsPrivileged([
   {
@@ -107,7 +115,7 @@ function buildServices(): ServiceContainer {
   const libraryStore = new LibraryStore();
   const binaryManager = new BinaryManager(settingsStore);
   const ytdlpProvider = new YtDlpProvider(binaryManager);
-  const metaSearch = new MetaSearchService(ytdlpProvider);
+  const metaSearch = new MetaSearchService(ytdlpProvider, settingsStore);
   const lyricsProvider = new LyricsProvider();
   const dspAnalyzer = new DspAnalyzer(binaryManager);
   const tagger = new AudioTagger(binaryManager);
@@ -147,7 +155,7 @@ function createMainWindow(): BrowserWindow {
     minWidth: 1080,
     minHeight: 700,
     backgroundColor: '#07080c',
-    title: 'Luengo Audio Suite',
+    title: 'Luengo Music Downloader — Gustavo Nuñez',
     icon: fs.existsSync(iconPath) ? iconPath : undefined,
     autoHideMenuBar: true,
     titleBarStyle: 'hidden',

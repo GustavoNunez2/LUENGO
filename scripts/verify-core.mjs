@@ -168,4 +168,26 @@ assert.equal(icoBuf.readUInt16LE(2), 1); // ICO type 1
 assert.equal(icoBuf.readUInt16LE(4), 4); // 4 icon resolutions embedded
 console.log('   OK -> build/icon.ico válido con 4 resoluciones embebidas');
 
+console.log('6) Verificando mutex de concurrencia en DownloadManager.pumpQueue() (anti-race condition)...');
+const { DownloadManager } = require('../dist-electron/electron/services/downloadManager.js');
+const mockSettings = { get: () => ({ maxConcurrentDownloads: 3 }) };
+const dm = new DownloadManager(mockSettings, {}, {}, {}, {}, {}, {});
+let executeCalls = 0;
+dm.executeJob = async () => {
+  executeCalls++;
+  await new Promise((r) => setTimeout(r, 60));
+};
+dm.enqueue({
+  track: {
+    id: 'deezer:123',
+    kind: 'catalog',
+    originPlatform: 'deezer',
+    metadata: { title: 'One More Time', artist: 'Daft Punk' },
+    providerBadges: ['deezer'],
+  },
+  format: { mode: 'convert', presetId: 'flac_lossless', targetExt: 'flac', label: 'FLAC Lossless' },
+});
+assert.equal(executeCalls, 1, `Un único job en cola debe disparar executeJob exactamente 1 vez (recibido: ${executeCalls})`);
+console.log('   OK -> pumpQueue() disparó exactamente 1 worker para 1 tarea con concurrencia=3');
+
 console.log('\n✅ TODAS LAS PRUEBAS CORE PASARON EXITOSAMENTE.');

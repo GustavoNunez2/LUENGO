@@ -30,6 +30,7 @@ export interface TrackMetadata {
   label?: string;
   isrc?: string;
   sourceUrl?: string;
+  spotifyUrl?: string;
   coverUrl?: string;
   onlineBpm?: number;
   onlineGain?: number;
@@ -222,6 +223,8 @@ export interface AppSettings {
   writeCamelotToKeyTag: boolean;
   githubOwner: string;
   githubRepo: string;
+  spotifyClientId: string;
+  spotifyClientSecret: string;
 }
 
 export interface SingleBinaryInfo {

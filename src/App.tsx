@@ -48,8 +48,10 @@ export const App: React.FC = () => {
     saveLrcSidecar: true,
     runLocalDspOnDownload: true,
     writeCamelotToKeyTag: true,
-    githubOwner: 'TU_USUARIO_GITHUB',
+    githubOwner: 'GustavoNunez2',
     githubRepo: 'luengo-audio-suite',
+    spotifyClientId: '',
+    spotifyClientSecret: '',
   });
 
   const [binaryStatus, setBinaryStatus] = useState<BinarySuiteStatus | null>(null);
@@ -174,11 +176,11 @@ export const App: React.FC = () => {
           <div className="w-5 h-5 rounded-md bg-gradient-to-br from-cyan-400 to-violet-500 flex items-center justify-center">
             <Disc3 className="w-3.5 h-3.5 text-slate-950" />
           </div>
-          <span className="text-xs font-bold tracking-wide text-slate-200">
-            LUENGO AUDIO SUITE
+          <span className="text-xs font-bold tracking-wide text-slate-100">
+            LUENGO MUSIC DOWNLOADER
           </span>
           <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-studio-800 text-cyan-300 border border-studio-700">
-            DSP • SMART MATCH • MASTER TAGGER
+            v{appUpdateState?.currentVersion || '1.0.0.0'} • by Gustavo Nuñez
           </span>
         </div>
 
@@ -299,8 +301,20 @@ export const App: React.FC = () => {
             </div>
           </nav>
 
-          {/* Bottom Engine Quick Card */}
+          {/* Bottom Engine & Owner Quick Card */}
           <div className="bg-studio-850 border border-studio-800 rounded-xl p-3 space-y-1.5">
+            <div className="flex items-center justify-between text-[11px] pb-1.5 mb-1 border-b border-studio-700/80">
+              <span className="text-slate-400">Owner</span>
+              <span className="font-semibold text-cyan-300">
+                Gustavo Nuñez
+              </span>
+            </div>
+            <div className="flex items-center justify-between text-[11px]">
+              <span className="text-slate-400">Versión App</span>
+              <span className="font-mono text-slate-200">
+                v{appUpdateState?.currentVersion || '1.0.0.0'}
+              </span>
+            </div>
             <div className="flex items-center justify-between text-[11px]">
               <span className="text-slate-400">Canal yt-dlp</span>
               <span className="font-mono uppercase text-cyan-300">
@@ -310,12 +324,6 @@ export const App: React.FC = () => {
             <div className="flex items-center justify-between text-[11px]">
               <span className="text-slate-400">Motor DSP</span>
               <span className="font-mono text-emerald-300">FFT + R128</span>
-            </div>
-            <div className="flex items-center justify-between text-[11px]">
-              <span className="text-slate-400">Versión App</span>
-              <span className="font-mono text-slate-300">
-                v{appUpdateState?.currentVersion || '1.0.0'}
-              </span>
             </div>
           </div>
         </aside>
@@ -332,6 +340,7 @@ export const App: React.FC = () => {
               onPlayPreview={(pt) => setPlayerTrack(pt)}
               onOpenInspector={(tr) => setInspectorTrack(tr)}
               onQuickDownload={handleQuickDownload}
+              onOpenSettings={() => setActiveNav('settings')}
             />
           )}
 

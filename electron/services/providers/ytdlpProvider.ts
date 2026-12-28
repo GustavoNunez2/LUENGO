@@ -63,7 +63,11 @@ export function detectPlatformFromUrlOrExtractor(
   const lowerExt = extractor.toLowerCase();
 
   if (lowerUrl.includes('music.youtube.com')) return 'youtube_music';
-  if (lowerUrl.includes('youtube.com') || lowerUrl.includes('youtu.be') || lowerExt.includes('youtube')) {
+  if (
+    lowerUrl.includes('youtube.com') ||
+    lowerUrl.includes('youtu.be') ||
+    lowerExt.includes('youtube')
+  ) {
     return 'youtube';
   }
   if (lowerUrl.includes('soundcloud.com') || lowerExt.includes('soundcloud')) {
@@ -83,6 +87,23 @@ export function detectPlatformFromUrlOrExtractor(
     return 'deezer';
   }
   return 'direct_url';
+}
+
+function normalizeEntryWebpageUrl(
+  entry: YtDlpRawEntry,
+  fallbackUrl?: string
+): string {
+  const rawUrl =
+    entry.webpage_url || entry.url || entry.original_url || fallbackUrl || '';
+  if (/^https?:\/\//i.test(rawUrl)) {
+    return rawUrl;
+  }
+  const ext = (entry.extractor_key || entry.extractor || '').toLowerCase();
+  const id = entry.id || rawUrl;
+  if (id && (ext.includes('youtube') || /^[a-zA-Z0-9_-]{11}$/.test(id))) {
+    return `https://www.youtube.com/watch?v=${id}`;
+  }
+  return rawUrl;
 }
 
 export class YtDlpProvider {
@@ -108,36 +129,50 @@ export class YtDlpProvider {
 
     const [ytEntries, scEntries, bcEntries] = await Promise.all([
       this.runExtractorSearch(`ytsearch${perSourceLimit}:${clean}`).catch(() => []),
-      this.runExtractorSearch(`scsearch${Math.min(4, perSourceLimit)}:${clean}`).catch(() => []),
+      this.runExtractorSearch(`scsearch${Math.min(4, perSourceLimit)}:${clean}`).catch(
+        () => []
+      ),
       this.searchBandcampPublic(clean, Math.min(3, perSourceLimit)).catch(() => []),
     ]);
 
-    const combined = [...ytEntries, ...scEntries, ...bcEntries];
-    return combined.map((entry, idx) => this.mapEntryToUnified(entry, idx));
+    // Interleave results across YouTube, SoundCloud, and Bandcamp so all platforms appear visibly
+    const interleaved: YtDlpRawEntry[] = [];
+    const maxLen = Math.max(ytEntries.length, scEntries.length, bcEntries.length);
+    for (let i = 0; i < maxLen; i++) {
+      if (ytEntries[i]) interleaved.push(ytEntries[i]);
+      if (bcEntries[i]) interleaved.push(bcEntries[i]);
+      if (scEntries[i]) interleaved.push(scEntries[i]);
+    }
+
+    return interleaved.map((entry, idx) => this.mapEntryToUnified(entry, idx));
   }
 
   /**
-   * Searches downloadable stream candidates and scores them against target TrackMetadata (Smart Match)
+   * Searches downloadable stream candidates and scores them against target TrackMetadata (Smart Match).
+   * Prioritizes Bandcamp (lossless) & YouTube Official Audio / Topic over SoundCloud Go+ preview stubs.
    */
   public async findSmartMatchCandidates(
     target: TrackMetadata
   ): Promise<StreamSourceCandidate[]> {
     const queryBase = `${target.artist} - ${target.title}`.trim();
-    const audioQuery = `${target.artist} ${target.title} official audio`.trim();
+    const topicQuery = `${target.artist} - ${target.title} official audio`.trim();
 
-    const [ytAudio, scResults, bcResults] = await Promise.all([
-      this.runExtractorSearch(`ytsearch6:${audioQuery}`).catch(() => []),
-      this.runExtractorSearch(`scsearch4:${queryBase}`).catch(() => []),
+    const [ytAudio, bcResults, scResults] = await Promise.all([
+      this.runExtractorSearch(`ytsearch6:${topicQuery}`).catch(() => []),
       this.searchBandcampPublic(queryBase, 3).catch(() => []),
+      this.runExtractorSearch(`scsearch4:${queryBase}`).catch(() => []),
     ]);
 
-    const rawAll = [...bcResults, ...scResults, ...ytAudio];
+    // Order Bandcamp & YouTube FIRST before SoundCloud so ties favor reliable full-length streams
+    const rawAll = [...bcResults, ...ytAudio, ...scResults];
     const seenUrls = new Set<string>();
     const candidates: StreamSourceCandidate[] = [];
 
     for (const entry of rawAll) {
-      const webpageUrl = entry.webpage_url || entry.url || entry.original_url;
-      if (!webpageUrl || seenUrls.has(webpageUrl)) continue;
+      const webpageUrl = normalizeEntryWebpageUrl(entry);
+      if (!webpageUrl || !/^https?:\/\//i.test(webpageUrl) || seenUrls.has(webpageUrl)) {
+        continue;
+      }
       seenUrls.add(webpageUrl);
 
       const platform = detectPlatformFromUrlOrExtractor(
@@ -145,8 +180,19 @@ export class YtDlpProvider {
         entry.extractor_key || entry.extractor || ''
       );
       const durationSec = Math.round(entry.duration || 0);
+
+      // Filter out 30-second SoundCloud Go+ / preview stubs when target song is > 55s
+      if (
+        (target.durationSec ?? 180) > 55 &&
+        durationSec > 0 &&
+        durationSec <= 36
+      ) {
+        continue;
+      }
+
       const title = entry.track || entry.title || 'Unknown Title';
-      const uploader = entry.artist || entry.creator || entry.uploader || entry.channel || '';
+      const uploader =
+        entry.artist || entry.creator || entry.uploader || entry.channel || '';
 
       const score = this.computeSmartMatchScore(target, {
         title,
@@ -216,8 +262,16 @@ export class YtDlpProvider {
         LOSSLESS_CODECS.some((c) => acodec.includes(c)) ||
         LOSSLESS_CODECS.includes(ext);
 
-      // Include all pure audio streams + lossless streams + single-file streams when source only provides muxed (like some Bandcamp/SoundCloud streams)
-      if (!isAudioOnly && !isLossless && rawFormats.some((rf) => (!rf.vcodec || rf.vcodec === 'none') && rf.acodec && rf.acodec !== 'none')) {
+      if (
+        !isAudioOnly &&
+        !isLossless &&
+        rawFormats.some(
+          (rf) =>
+            (!rf.vcodec || rf.vcodec === 'none') &&
+            rf.acodec &&
+            rf.acodec !== 'none'
+        )
+      ) {
         continue;
       }
 
@@ -259,7 +313,6 @@ export class YtDlpProvider {
       });
     }
 
-    // Sort native formats: lossless first, then highest bitrate
     nativeAudioFormats.sort((a, b) => {
       if (a.isLossless !== b.isLossless) return a.isLossless ? -1 : 1;
       return b.abrKbps - a.abrKbps;
@@ -277,9 +330,6 @@ export class YtDlpProvider {
     };
   }
 
-  /**
-   * Resolves a single direct URL supported by yt-dlp into a UnifiedTrackResult
-   */
   public async resolveDirectUrl(url: string): Promise<UnifiedTrackResult> {
     const ytDlp = await this.ensureYtDlpReady();
     const { stdout } = await execFileAsync(
@@ -320,9 +370,6 @@ export class YtDlpProvider {
     return results;
   }
 
-  /**
-   * Public Bandcamp track search helper returning direct Bandcamp track URLs for yt-dlp
-   */
   private async searchBandcampPublic(
     query: string,
     limit = 3
@@ -333,22 +380,31 @@ export class YtDlpProvider {
     );
 
     const entries: YtDlpRawEntry[] = [];
-    const resultBlocks = html.split('<li class="searchresult data-search"').slice(1, limit + 1);
+    const resultBlocks = html
+      .split('<li class="searchresult data-search"')
+      .slice(1, limit + 1);
 
     for (const block of resultBlocks) {
-      const urlMatch = /href="(https:\/\/[^"?]+\.bandcamp\.com\/track\/[^"?]+)/i.exec(block);
+      const urlMatch =
+        /href="(https:\/\/[^"?]+\.bandcamp\.com\/track\/[^"?]+)/i.exec(block);
       if (!urlMatch) continue;
 
       const trackUrl = urlMatch[1];
-      const headingMatch = /<div class="heading">\s*<a[^>]*>([\s\S]*?)<\/a>/i.exec(block);
-      const subheadMatch = /<div class="subhead">\s*([\s\S]*?)<\/div>/i.exec(block);
+      const headingMatch =
+        /<div class="heading">\s*<a[^>]*>([\s\S]*?)<\/a>/i.exec(block);
+      const subheadMatch = /<div class="subhead">\s*([\s\S]*?)<\/div>/i.exec(
+        block
+      );
       const imgMatch = /<img[^>]+src="([^"]+)"/i.exec(block);
 
       const rawTitle = headingMatch
         ? headingMatch[1].replace(/<[^>]+>/g, '').trim()
         : 'Bandcamp Track';
       const rawSub = subheadMatch
-        ? subheadMatch[1].replace(/<[^>]+>/g, '').replace(/^by\s+/i, '').trim()
+        ? subheadMatch[1]
+            .replace(/<[^>]+>/g, '')
+            .replace(/^by\s+/i, '')
+            .trim()
         : 'Bandcamp Artist';
 
       entries.push({
@@ -359,7 +415,9 @@ export class YtDlpProvider {
         uploader: rawSub,
         webpage_url: trackUrl,
         url: trackUrl,
-        thumbnail: imgMatch ? imgMatch[1].replace(/_\d+\.(jpg|png)$/i, '_10.jpg') : undefined,
+        thumbnail: imgMatch
+          ? imgMatch[1].replace(/_\d+\.(jpg|png)$/i, '_10.jpg')
+          : undefined,
         extractor_key: 'Bandcamp',
       });
     }
@@ -372,14 +430,7 @@ export class YtDlpProvider {
     idx: number,
     fallbackUrl?: string
   ): UnifiedTrackResult {
-    const rawUrl = entry.webpage_url || entry.url || entry.original_url || fallbackUrl || '';
-    const webpageUrl =
-      rawUrl.startsWith('http')
-        ? rawUrl
-        : entry.id && (entry.extractor_key || '').toLowerCase().includes('youtube')
-          ? `https://www.youtube.com/watch?v=${entry.id}`
-          : rawUrl;
-
+    const webpageUrl = normalizeEntryWebpageUrl(entry, fallbackUrl);
     const platform = detectPlatformFromUrlOrExtractor(
       webpageUrl,
       entry.extractor_key || entry.extractor || ''
@@ -387,7 +438,11 @@ export class YtDlpProvider {
 
     const parsedPair = this.splitArtistTitle(
       entry.track || entry.title || 'Untitled',
-      entry.artist || entry.creator || entry.uploader || entry.channel || 'Unknown Artist'
+      entry.artist ||
+        entry.creator ||
+        entry.uploader ||
+        entry.channel ||
+        'Unknown Artist'
     );
 
     const releaseDate =
@@ -447,7 +502,10 @@ export class YtDlpProvider {
     if (Array.isArray(entry.thumbnails) && entry.thumbnails.length > 0) {
       const sorted = [...entry.thumbnails]
         .filter((t) => Boolean(t.url))
-        .sort((a, b) => (b.width || 0) * (b.height || 0) - (a.width || 0) * (a.height || 0));
+        .sort(
+          (a, b) =>
+            (b.width || 0) * (b.height || 0) - (a.width || 0) * (a.height || 0)
+        );
       if (sorted[0]?.url) return sorted[0].url;
     }
     return entry.thumbnail;
@@ -478,7 +536,6 @@ export class YtDlpProvider {
     const targetArtist = norm(target.artist);
     const candFull = norm(`${cand.uploader} ${cand.title}`);
 
-    // Token overlap
     const titleTokens = targetTitle.split(' ').filter((t) => t.length > 1);
     const artistTokens = targetArtist.split(' ').filter((t) => t.length > 1);
 
@@ -492,28 +549,45 @@ export class YtDlpProvider {
       score += (matchedArtist / artistTokens.length) * 16;
     }
 
-    // Duration precision is crucial for avoiding extended/radio/teaser mismatches
     if (target.durationSec && target.durationSec > 0 && cand.durationSec > 0) {
       const delta = Math.abs(cand.durationSec - target.durationSec);
       if (delta <= 2) score += 18;
       else if (delta <= 5) score += 12;
       else if (delta <= 12) score += 4;
-      else if (delta > 30) score -= 25;
+      else if (delta > 30) score -= 28;
       else score -= 10;
     }
 
-    // Penalize unwanted remix/live/sped-up versions unless present in target title
-    const unwantedModifiers = ['karaoke', 'cover', '8d audio', 'nightcore', 'slowed', 'sped up', 'live at'];
+    const unwantedModifiers = [
+      'karaoke',
+      'cover',
+      '8d audio',
+      'nightcore',
+      'slowed',
+      'sped up',
+      'live at',
+      'preview',
+      'snippet',
+    ];
     for (const mod of unwantedModifiers) {
       if (candFull.includes(mod) && !targetTitle.includes(mod)) {
-        score -= 22;
+        score -= 24;
       }
     }
 
-    // Prefer official / topic / lossless platforms
-    if (cand.platform === 'bandcamp') score += 8;
-    if (cand.uploader.toLowerCase().includes('- topic')) score += 7;
-    if (candFull.includes('official audio')) score += 5;
+    // Platform reliability & quality priority for Smart Match:
+    // Bandcamp offers genuine lossless; YouTube Topic/Official Audio offers full 160k Opus / AAC without 30s Go+ stubs
+    if (cand.platform === 'bandcamp' && matchedArtist > 0 && matchedTitle > 0) {
+      score += 10;
+    } else if (cand.platform === 'youtube' || cand.platform === 'youtube_music') {
+      score += 6;
+    } else if (cand.platform === 'soundcloud') {
+      // Slightly lower default priority than YouTube/Bandcamp because major-label SoundCloud tracks can be Go+ HLS previews
+      score -= 4;
+    }
+
+    if (cand.uploader.toLowerCase().includes('- topic')) score += 9;
+    if (candFull.includes('official audio')) score += 6;
 
     return Math.max(5, Math.min(99, Math.round(score)));
   }

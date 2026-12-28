@@ -116,7 +116,7 @@ export const PLATFORM_LABELS: Record<
     colorClass: 'bg-amber-500/15 text-amber-300 border-amber-500/30',
   },
   spotify: {
-    label: 'Spotify Smart Match',
+    label: 'Spotify',
     colorClass: 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30',
   },
   youtube: {

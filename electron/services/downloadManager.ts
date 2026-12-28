@@ -35,6 +35,7 @@ function getStagingDir(): string {
 interface InternalJob {
   task: DownloadTask;
   request: DownloadRequest;
+  isRunning: boolean;
   activeProcess?: ChildProcess;
   cancelled?: boolean;
 }
@@ -104,7 +105,7 @@ export class DownloadManager {
       lyrics: req.lyricsOverride,
     };
 
-    this.jobs.unshift({ task, request: req });
+    this.jobs.unshift({ task, request: req, isRunning: false });
     this.emit();
     this.pumpQueue();
     return JSON.parse(JSON.stringify(task));
@@ -134,7 +135,7 @@ export class DownloadManager {
 
   public retry(taskId: string): void {
     const job = this.jobs.find((j) => j.task.id === taskId);
-    if (!job) return;
+    if (!job || job.isRunning) return;
     if (job.task.stage !== 'failed' && job.task.stage !== 'cancelled') return;
 
     job.cancelled = false;
@@ -169,14 +170,23 @@ export class DownloadManager {
   public pumpQueue(): void {
     const maxConc = this.settingsStore.get().maxConcurrentDownloads;
     while (this.runningCount < maxConc) {
-      // Pick oldest queued job (FIFO execution)
+      // Strictly pick oldest queued job that is NOT already running!
       const nextJob = [...this.jobs]
         .reverse()
-        .find((j) => j.task.stage === 'queued' && !j.cancelled);
+        .find((j) => j.task.stage === 'queued' && !j.isRunning && !j.cancelled);
       if (!nextJob) break;
 
+      // Synchronously lock job BEFORE entering async executeJob to prevent duplicate execution race!
+      nextJob.isRunning = true;
+      nextJob.task.error = undefined;
+      nextJob.task.stage = 'resolving';
+      nextJob.task.stageDetail = 'Iniciando pipeline de descarga...';
+      nextJob.task.progressPercent = 2;
       this.runningCount++;
+      this.emit();
+
       this.executeJob(nextJob).finally(() => {
+        nextJob.isRunning = false;
         this.runningCount = Math.max(0, this.runningCount - 1);
         this.pumpQueue();
       });
@@ -191,6 +201,9 @@ export class DownloadManager {
   ): void {
     job.task.stage = stage;
     job.task.stageDetail = detail;
+    if (stage === 'completed' || stage === 'resolving') {
+      job.task.error = undefined;
+    }
     if (progress !== undefined) {
       job.task.progressPercent = Math.max(0, Math.min(100, Math.round(progress)));
     }
@@ -198,43 +211,76 @@ export class DownloadManager {
   }
 
   private async executeJob(job: InternalJob): Promise<void> {
-    const jobTempDir = path.join(this.stagingDir, job.task.id);
+    // Unique per-attempt temp directory guarantees zero file handle collisions even on rapid retries
+    const uniqueAttemptId = `${job.task.id}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const jobTempDir = path.join(this.stagingDir, uniqueAttemptId);
     fs.mkdirSync(jobTempDir, { recursive: true });
 
     try {
       const settings = this.settingsStore.get();
 
-      // Ensure yt-dlp + ffmpeg binaries are ready
       const binStatus = await this.binaryManager.probeInstalledBinaries();
       if (!binStatus.ready) {
         this.updateStage(
           job,
           'resolving',
           'Instalando motores multimedia (yt-dlp + FFmpeg)...',
-          2
+          3
         );
         await this.binaryManager.ensureInstalledAndUpdated({ checkUpdates: false });
       }
 
       if (job.cancelled) return;
 
-      // Stage 1: Resolve stream & enrich metadata
-      this.updateStage(job, 'resolving', 'Resolviendo mejor fuente de audio y metadatos...', 5);
+      // Stage 1: Build candidate stream queue (supports automatic multi-source failover!)
+      this.updateStage(
+        job,
+        'resolving',
+        'Resolviendo fuentes de audio óptimas y metadatos...',
+        6
+      );
 
-      if (!job.task.sourceUrl) {
-        const candidates = await this.metaSearch.resolveCandidatesForTrack(
-          job.request.track
-        );
-        if (!candidates.length) {
-          throw new Error(
-            `No se encontraron fuentes de audio descargables para "${job.task.metadata.artist} - ${job.task.metadata.title}"`
-          );
-        }
-        job.task.sourceUrl = candidates[0].webpageUrl;
-        job.task.sourcePlatform = candidates[0].platform;
+      const candidateUrls: string[] = [];
+      if (job.request.selectedSourceUrl) {
+        candidateUrls.push(job.request.selectedSourceUrl);
+      }
+      if (job.task.sourceUrl && !candidateUrls.includes(job.task.sourceUrl)) {
+        candidateUrls.push(job.task.sourceUrl);
       }
 
-      // Enrich catalog fields if missing album/cover/isrc/label
+      // For catalog / Smart Match tracks (e.g. Deezer, Spotify, iTunes, MusicBrainz), always load fallback candidates!
+      const isCatalogTrack =
+        job.request.track.kind === 'catalog' ||
+        job.request.track.kind === 'smart_match' ||
+        candidateUrls.length === 0;
+
+      if (isCatalogTrack) {
+        try {
+          const matched = await this.metaSearch.resolveCandidatesForTrack(
+            job.request.track
+          );
+          for (const c of matched.slice(0, 5)) {
+            if (c.webpageUrl && !candidateUrls.includes(c.webpageUrl)) {
+              candidateUrls.push(c.webpageUrl);
+            }
+          }
+        } catch {
+          // keep any existing candidateUrls
+        }
+      }
+
+      // Make sure closed-catalog URLs (deezer.com/track, open.spotify.com/track, music.apple.com) are never sent directly to yt-dlp
+      const downloadableUrls = candidateUrls.filter((u) => {
+        const p = detectPlatformFromUrlOrExtractor(u);
+        return p !== 'deezer' && p !== 'spotify' && p !== 'apple_music' && p !== 'itunes';
+      });
+
+      if (downloadableUrls.length === 0) {
+        throw new Error(
+          `No se encontraron fuentes de audio descargables para "${job.task.metadata.artist} - ${job.task.metadata.title}"`
+        );
+      }
+
       if (!job.task.metadata.album || !job.task.metadata.isrc || !job.task.metadata.coverUrl) {
         try {
           const enriched = await this.metaSearch.enrichMetadata(job.task.metadata);
@@ -247,15 +293,71 @@ export class DownloadManager {
         }
       }
 
+      if (job.cancelled) return;
+
+      // Stage 2: Download stream with automatic failover across top candidate sources
+      let rawDownloadedFile: string | undefined;
+      let lastDownloadErr: Error | undefined;
+
+      for (let i = 0; i < downloadableUrls.length; i++) {
+        if (job.cancelled) return;
+        const candidateUrl = downloadableUrls[i];
+        const candidatePlatform = detectPlatformFromUrlOrExtractor(candidateUrl);
+        job.task.sourceUrl = candidateUrl;
+        job.task.sourcePlatform = candidatePlatform;
+
+        const attemptDir = path.join(jobTempDir, `src_${i}`);
+        fs.mkdirSync(attemptDir, { recursive: true });
+
+        // If switching to fallback candidate, reset specific nativeFormatId since format IDs are extractor-specific
+        const effectiveFormat: ExportFormatSelection =
+          i === 0
+            ? job.task.format
+            : job.task.format.mode === 'native'
+              ? {
+                  ...job.task.format,
+                  presetId: 'native_best',
+                  nativeFormatId: undefined,
+                }
+              : job.task.format;
+
+        this.updateStage(
+          job,
+          'downloading',
+          i === 0
+            ? `Descargando desde ${candidatePlatform.toUpperCase()}...`
+            : `Fuente anterior falló; probando respaldo #${i + 1} (${candidatePlatform.toUpperCase()})...`,
+          10
+        );
+
+        try {
+          rawDownloadedFile = await this.downloadRawStream(
+            job,
+            candidateUrl,
+            effectiveFormat,
+            attemptDir
+          );
+          break;
+        } catch (err) {
+          lastDownloadErr = err instanceof Error ? err : new Error(String(err));
+          try {
+            fs.rmSync(attemptDir, { recursive: true, force: true });
+          } catch {
+            // ignore
+          }
+        }
+      }
+
+      if (!rawDownloadedFile) {
+        throw (
+          lastDownloadErr ||
+          new Error('No se pudo descargar el stream desde ninguna fuente disponible')
+        );
+      }
+
       if (!job.task.metadata.sourceUrl) {
         job.task.metadata.sourceUrl = job.task.sourceUrl;
       }
-
-      if (job.cancelled) return;
-
-      // Stage 2: Download stream with yt-dlp
-      this.updateStage(job, 'downloading', 'Iniciando descarga del stream...', 10);
-      const rawDownloadedFile = await this.downloadRawStream(job, jobTempDir);
 
       if (job.cancelled) return;
 
@@ -315,7 +417,7 @@ export class DownloadManager {
 
       if (job.cancelled) return;
 
-      // Stage 5: Render Filename Template, Move to Download Folder & Write Master Tags + HD Artwork
+      // Stage 5: Render Filename Template, Copy to Download Folder & Write Master Tags + HD Artwork
       this.updateStage(
         job,
         'tagging',
@@ -323,7 +425,10 @@ export class DownloadManager {
         94
       );
 
-      const finalExt = path.extname(convertedTempPath).replace(/^\./, '').toLowerCase();
+      const finalExt = path
+        .extname(convertedTempPath)
+        .replace(/^\./, '')
+        .toLowerCase();
       const targetFileName = renderFilenameTemplate(settings.filenameTemplate, {
         metadata: job.task.metadata,
         dsp: job.task.dsp,
@@ -353,6 +458,7 @@ export class DownloadManager {
       job.task.completedAt = new Date().toISOString();
       job.task.speedText = undefined;
       job.task.etaText = undefined;
+      job.task.error = undefined;
 
       const libItem: LibraryItem = {
         id: job.task.id,
@@ -383,7 +489,9 @@ export class DownloadManager {
     } finally {
       job.activeProcess = undefined;
       try {
-        fs.rmSync(jobTempDir, { recursive: true, force: true });
+        if (fs.existsSync(jobTempDir)) {
+          fs.rmSync(jobTempDir, { recursive: true, force: true });
+        }
       } catch {
         // ignore temp cleanup error
       }
@@ -392,26 +500,40 @@ export class DownloadManager {
 
   private async downloadRawStream(
     job: InternalJob,
+    sourceUrl: string,
+    format: ExportFormatSelection,
     tempDir: string
   ): Promise<string> {
     const outTemplate = path.join(tempDir, 'raw_stream.%(ext)s');
     const formatSelector =
-      job.task.format.mode === 'native' && job.task.format.nativeFormatId
-        ? job.task.format.nativeFormatId
+      format.mode === 'native' && format.nativeFormatId
+        ? format.nativeFormatId
         : 'bestaudio/best';
 
+    // --no-part and --concurrent-fragments 1 prevent Windows Defender rename locking on .part/.temp.m4a files!
     const args = [
       '--newline',
       '--no-playlist',
       '--no-warnings',
+      '--no-part',
+      '--no-mtime',
+      '--force-overwrites',
+      '--concurrent-fragments',
+      '1',
+      '--retries',
+      '3',
+      '--fragment-retries',
+      '3',
       '--ffmpeg-location',
       this.binaryManager.binDir,
-      '-f',
-      formatSelector,
-      '-o',
-      outTemplate,
-      job.task.sourceUrl,
     ];
+
+    // Guard against hidden 30-second SoundCloud Go+ preview stubs when target track is full-length (>60s)
+    if ((job.task.metadata.durationSec ?? 0) > 65) {
+      args.push('--match-filter', 'duration > 42');
+    }
+
+    args.push('-f', formatSelector, '-o', outTemplate, sourceUrl);
 
     return new Promise((resolve, reject) => {
       const proc = spawn(this.binaryManager.ytDlpPath, args, {
@@ -420,16 +542,15 @@ export class DownloadManager {
       job.activeProcess = proc;
 
       let stderrLog = '';
+      let stdoutTail = '';
 
       const parseProgressLine = (line: string) => {
-        // e.g. [download]  45.3% of   4.21MiB at    2.15MiB/s ETA 00:01
         const m =
           /\[download\]\s+(\d+(?:\.\d+)?)%\s+of\s+~?([\d.]+\s*[KMG]i?B)(?:\s+at\s+([^\s]+))?(?:\s+ETA\s+([^\s]+))?/i.exec(
             line
           );
         if (m) {
           const pct = parseFloat(m[1]);
-          // Map 0..100% of yt-dlp download onto 10..70% overall task progress
           job.task.progressPercent = Math.round(10 + pct * 0.6);
           job.task.speedText = m[3] && m[3] !== 'Unknown' ? m[3] : undefined;
           job.task.etaText = m[4] && m[4] !== 'Unknown' ? m[4] : undefined;
@@ -439,7 +560,9 @@ export class DownloadManager {
       };
 
       proc.stdout.on('data', (chunk: Buffer) => {
-        for (const line of chunk.toString('utf8').split(/\r?\n/)) {
+        const text = chunk.toString('utf8');
+        stdoutTail = (stdoutTail + text).slice(-400);
+        for (const line of text.split(/\r?\n/)) {
           if (line.includes('[download]')) parseProgressLine(line);
         }
       });
@@ -449,27 +572,49 @@ export class DownloadManager {
       });
 
       proc.on('close', (code) => {
-        if (job.cancelled) {
-          reject(new Error('Cancelado'));
-          return;
-        }
-        if (code !== 0) {
-          reject(
-            new Error(
-              `yt-dlp finalizó con código ${code}: ${stderrLog.trim().slice(-240)}`
-            )
-          );
-          return;
-        }
+        try {
+          if (job.cancelled) {
+            reject(new Error('Cancelado'));
+            return;
+          }
+          if (code !== 0) {
+            reject(
+              new Error(
+                `yt-dlp finalizó con código ${code}: ${(stderrLog || stdoutTail).trim().slice(-240)}`
+              )
+            );
+            return;
+          }
 
-        const files = fs
-          .readdirSync(tempDir)
-          .filter((f) => f.startsWith('raw_stream.') && !f.endsWith('.part'));
-        if (!files.length) {
-          reject(new Error('No se encontró el archivo descargado por yt-dlp'));
-          return;
+          if (!fs.existsSync(tempDir)) {
+            reject(new Error('Directorio temporal de descarga no encontrado'));
+            return;
+          }
+
+          const files = fs
+            .readdirSync(tempDir)
+            .filter(
+              (f) =>
+                f.startsWith('raw_stream.') &&
+                !f.endsWith('.part') &&
+                !f.endsWith('.ytdl')
+            );
+          if (!files.length) {
+            reject(
+              new Error(
+                stdoutTail.includes('does not pass filter')
+                  ? 'La fuente solo ofrecía un preview corto (30s); cambiando a fuente completa...'
+                  : 'No se encontró el archivo de audio descargado por yt-dlp'
+              )
+            );
+            return;
+          }
+          resolve(path.join(tempDir, files[0]));
+        } catch (closeErr) {
+          reject(
+            closeErr instanceof Error ? closeErr : new Error(String(closeErr))
+          );
         }
-        resolve(path.join(tempDir, files[0]));
       });
 
       proc.on('error', reject);
@@ -484,22 +629,42 @@ export class DownloadManager {
     const rawExt = path.extname(rawFile).replace(/^\./, '').toLowerCase();
 
     if (format.mode === 'native') {
-      // If yt-dlp downloaded opus inside .webm, cleanly remux audio stream without re-encoding to .opus!
       if (rawExt === 'webm') {
         const outOpus = path.join(tempDir, 'master_native.opus');
         await execFileAsync(
           this.binaryManager.ffmpegPath,
-          ['-y', '-hide_banner', '-loglevel', 'error', '-i', rawFile, '-vn', '-c:a', 'copy', outOpus],
+          [
+            '-y',
+            '-hide_banner',
+            '-loglevel',
+            'error',
+            '-i',
+            rawFile,
+            '-vn',
+            '-c:a',
+            'copy',
+            outOpus,
+          ],
           { timeout: 60000, windowsHide: true }
         );
         return outOpus;
       }
-      // If audio inside mp4, cleanly remux without re-encoding to .m4a
       if (rawExt === 'mp4') {
         const outM4a = path.join(tempDir, 'master_native.m4a');
         await execFileAsync(
           this.binaryManager.ffmpegPath,
-          ['-y', '-hide_banner', '-loglevel', 'error', '-i', rawFile, '-vn', '-c:a', 'copy', outM4a],
+          [
+            '-y',
+            '-hide_banner',
+            '-loglevel',
+            'error',
+            '-i',
+            rawFile,
+            '-vn',
+            '-c:a',
+            'copy',
+            outM4a,
+          ],
           { timeout: 60000, windowsHide: true }
         );
         return outM4a;
@@ -507,7 +672,6 @@ export class DownloadManager {
       return rawFile;
     }
 
-    // FFmpeg Conversion Presets
     let outExt = format.targetExt.replace(/^\./, '').toLowerCase();
     let codecArgs: string[] = [];
 
@@ -526,7 +690,8 @@ export class DownloadManager {
         break;
       case 'flac_lossless':
         outExt = 'flac';
-        codecArgs = ['-c:a', 'flac', '-compression_level', '8'];
+        // Explicit s16 sample_fmt ensures 16-bit FLAC universal DJ compatibility and avoids oversized 32-bit float conversion
+        codecArgs = ['-c:a', 'flac', '-sample_fmt', 's16', '-compression_level', '8'];
         break;
       case 'wav_cdj':
         outExt = 'wav';

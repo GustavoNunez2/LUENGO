@@ -44,8 +44,10 @@ export class SettingsStore {
       saveLrcSidecar: true,
       runLocalDspOnDownload: true,
       writeCamelotToKeyTag: true,
-      githubOwner: 'TU_USUARIO_GITHUB',
+      githubOwner: 'GustavoNunez2',
       githubRepo: 'luengo-audio-suite',
+      spotifyClientId: '',
+      spotifyClientSecret: '',
     };
   }
 

@@ -7,7 +7,6 @@ import NodeID3 from 'node-id3';
 import { DspAnalysisResult, LyricsResult, TrackMetadata } from '../../shared/types';
 import { BinaryManager } from './binaryManager';
 import { fetchBuffer } from './httpClient';
-import { atomicReplaceFile } from './zipExtractor';
 
 const execFileAsync = promisify(execFile);
 
@@ -19,6 +18,20 @@ export interface TagWriteOptions {
   embedLyrics: boolean;
   saveLrcSidecar: boolean;
   writeCamelotToKeyTag: boolean;
+}
+
+function replaceFileCrossDriveSafe(srcTmpPath: string, destPath: string): void {
+  try {
+    fs.copyFileSync(srcTmpPath, destPath);
+  } finally {
+    if (fs.existsSync(srcTmpPath)) {
+      try {
+        fs.unlinkSync(srcTmpPath);
+      } catch {
+        // ignore
+      }
+    }
+  }
 }
 
 export class AudioTagger {
@@ -38,7 +51,16 @@ export class AudioTagger {
       if (ext === 'mp3') {
         await this.writeMp3Id3Tags(opts, tempCoverJpg);
       } else {
-        await this.writeFfmpegContainerTags(opts, ext, tempCoverJpg);
+        try {
+          await this.writeFfmpegContainerTags(opts, ext, tempCoverJpg);
+        } catch (errWithCover) {
+          // Resilient fallback: if attaching cover stream fails on a container, still write all audio tags cleanly
+          if (tempCoverJpg) {
+            await this.writeFfmpegContainerTags(opts, ext, undefined);
+          } else {
+            throw errWithCover;
+          }
+        }
       }
 
       let lrcFilePath: string | undefined;
@@ -65,18 +87,16 @@ export class AudioTagger {
     }
   }
 
-  /**
-   * Downloads remote cover artwork and normalizes it via FFmpeg into clean baseline RGB JPEG
-   * so all DJ hardware (CDJ/Rekordbox/Serato/Traktor) & Windows Explorer render it properly.
-   */
-  private async downloadAndNormalizeHdCover(coverUrl: string): Promise<string | undefined> {
+  private async downloadAndNormalizeHdCover(
+    coverUrl: string
+  ): Promise<string | undefined> {
     try {
       const { status, buffer } = await fetchBuffer(coverUrl, { timeoutMs: 12000 });
       if (status < 200 || status >= 300 || buffer.length < 512) return undefined;
 
       const tmpRaw = path.join(
         os.tmpdir(),
-        `luengo-cover-raw-${Date.now()}-${Math.random().toString(36).slice(2)}`
+        `luengo-cover-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
       );
       const tmpJpg = `${tmpRaw}.jpg`;
       fs.writeFileSync(tmpRaw, buffer);
@@ -91,6 +111,8 @@ export class AudioTagger {
             'error',
             '-i',
             tmpRaw,
+            '-frames:v',
+            '1',
             '-vf',
             "scale='min(1200,iw)':'min(1200,ih)':force_original_aspect_ratio=decrease",
             '-pix_fmt',
@@ -129,10 +151,14 @@ export class AudioTagger {
       : undefined;
 
     const djCommentParts: string[] = [];
-    if (dsp?.keyCamelot) djCommentParts.push(`Camelot: ${dsp.keyCamelot} (${dsp.keyStandard})`);
+    if (dsp?.keyCamelot) {
+      djCommentParts.push(`Camelot: ${dsp.keyCamelot} (${dsp.keyStandard})`);
+    }
     if (bpmVal) djCommentParts.push(`BPM: ${Number(bpmVal).toFixed(1)}`);
     if (dsp?.integratedLufs !== undefined) {
-      djCommentParts.push(`Loudness: ${dsp.integratedLufs} LUFS (${dsp.truePeakDbtp} dBTP)`);
+      djCommentParts.push(
+        `Loudness: ${dsp.integratedLufs} LUFS (${dsp.truePeakDbtp} dBTP)`
+      );
     }
     if (m.isrc) djCommentParts.push(`ISRC: ${m.isrc}`);
 
@@ -150,7 +176,8 @@ export class AudioTagger {
 
     const tags: NodeID3.Tags = {
       title: m.title,
-      artist: m.artists && m.artists.length > 1 ? m.artists.join(', ') : m.artist,
+      artist:
+        m.artists && m.artists.length > 1 ? m.artists.join(', ') : m.artist,
       album: m.album,
       performerInfo: m.albumArtist || m.artist,
       year: m.year || (m.releaseDate ? m.releaseDate.slice(0, 4) : undefined),
@@ -165,7 +192,7 @@ export class AudioTagger {
       initialKey: keyVal,
       comment: {
         language: 'eng',
-        text: djCommentParts.join(' | ') || 'Tagged with Luengo Audio Suite',
+        text: djCommentParts.join(' | ') || 'Tagged with Luengo Music Downloader by Gustavo Nuñez',
       },
     };
 
@@ -181,7 +208,9 @@ export class AudioTagger {
     if (opts.embedLyrics && lyrics?.found) {
       const plain =
         lyrics.plainLyrics ||
-        (lyrics.syncedLyrics ? this.stripLrcTimestamps(lyrics.syncedLyrics) : undefined);
+        (lyrics.syncedLyrics
+          ? this.stripLrcTimestamps(lyrics.syncedLyrics)
+          : undefined);
 
       if (plain) {
         tags.unsynchronisedLyrics = {
@@ -197,7 +226,8 @@ export class AudioTagger {
             {
               language: 'eng',
               timeStampFormat: NodeID3.TagConstants.TimeStampFormat.MILLISECONDS,
-              contentType: NodeID3.TagConstants.SynchronisedLyrics.ContentType.LYRICS,
+              contentType:
+                NodeID3.TagConstants.SynchronisedLyrics.ContentType.LYRICS,
               shortText: 'Synced Lyrics',
               synchronisedText: syltEntries,
             },
@@ -226,21 +256,41 @@ export class AudioTagger {
       : undefined;
 
     const djSummary: string[] = [];
-    if (dsp?.keyCamelot) djSummary.push(`Camelot: ${dsp.keyCamelot} (${dsp.keyStandard})`);
+    if (dsp?.keyCamelot) {
+      djSummary.push(`Camelot: ${dsp.keyCamelot} (${dsp.keyStandard})`);
+    }
     if (bpmVal) djSummary.push(`BPM: ${Number(bpmVal).toFixed(1)}`);
     if (dsp?.integratedLufs !== undefined) {
       djSummary.push(`LUFS: ${dsp.integratedLufs} (${dsp.truePeakDbtp} dBTP)`);
     }
 
-    const tmpOut = `${opts.filePath}.tag.${ext}`;
-    const args: string[] = ['-y', '-hide_banner', '-loglevel', 'error', '-i', opts.filePath];
+    // Short path in os.tmpdir() prevents Windows MAX_PATH (>260 char) failures on long track titles
+    const tmpOut = path.join(
+      os.tmpdir(),
+      `luengo-tagged-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.${ext}`
+    );
 
-    const canAttachStreamPic = (ext === 'flac' || ext === 'm4a') && Boolean(coverJpgPath);
+    const args: string[] = [
+      '-y',
+      '-hide_banner',
+      '-loglevel',
+      'error',
+      '-i',
+      opts.filePath,
+    ];
+
+    const canAttachStreamPic =
+      (ext === 'flac' || ext === 'm4a') &&
+      Boolean(coverJpgPath && fs.existsSync(coverJpgPath));
+
     if (canAttachStreamPic && coverJpgPath) {
       args.push('-i', coverJpgPath);
       args.push('-map', '0:a:0', '-map', '1:v:0');
-      args.push('-c:a', 'copy', '-c:v', 'mjpeg');
+      // Copy already-normalized JPEG directly into FLAC METADATA_BLOCK_PICTURE / M4A covr atom
+      args.push('-c:a', 'copy', '-c:v', 'copy');
       args.push('-disposition:v:0', 'attached_pic');
+      args.push('-metadata:s:v', 'title=Front Cover');
+      args.push('-metadata:s:v', 'comment=Cover (front)');
     } else {
       args.push('-map', '0:a:0', '-c:a', 'copy');
     }
@@ -256,17 +306,29 @@ export class AudioTagger {
     };
 
     addMeta('title', m.title);
-    addMeta('artist', m.artists && m.artists.length > 1 ? m.artists.join(', ') : m.artist);
+    addMeta(
+      'artist',
+      m.artists && m.artists.length > 1 ? m.artists.join(', ') : m.artist
+    );
     addMeta('album', m.album);
     addMeta('album_artist', m.albumArtist || m.artist);
     addMeta('date', m.releaseDate || m.year);
-    addMeta('year', m.year || (m.releaseDate ? m.releaseDate.slice(0, 4) : undefined));
+    addMeta(
+      'year',
+      m.year || (m.releaseDate ? m.releaseDate.slice(0, 4) : undefined)
+    );
     addMeta('genre', m.genre);
     if (m.trackNumber) {
-      addMeta('track', m.totalTracks ? `${m.trackNumber}/${m.totalTracks}` : m.trackNumber);
+      addMeta(
+        'track',
+        m.totalTracks ? `${m.trackNumber}/${m.totalTracks}` : m.trackNumber
+      );
     }
     if (m.discNumber) {
-      addMeta('disc', m.totalDiscs ? `${m.discNumber}/${m.totalDiscs}` : m.discNumber);
+      addMeta(
+        'disc',
+        m.totalDiscs ? `${m.discNumber}/${m.totalDiscs}` : m.discNumber
+      );
     }
     addMeta('publisher', m.label);
     addMeta('organization', m.label);
@@ -293,24 +355,42 @@ export class AudioTagger {
       const lyricBody = lyrics.syncedLyrics || lyrics.plainLyrics;
       if (lyricBody) {
         addMeta('lyrics', lyricBody);
-        addMeta('unsyncedlyrics', lyrics.plainLyrics || this.stripLrcTimestamps(lyricBody));
+        addMeta(
+          'unsyncedlyrics',
+          lyrics.plainLyrics || this.stripLrcTimestamps(lyricBody)
+        );
       }
     }
 
-    // For OGG/OPUS Vorbis Comments, embed RFC-compliant METADATA_BLOCK_PICTURE base64 if cover exists
-    if ((ext === 'opus' || ext === 'ogg') && coverJpgPath && fs.existsSync(coverJpgPath)) {
-      const picBlockB64 = this.buildFlacPictureBlockBase64(fs.readFileSync(coverJpgPath));
+    if (
+      (ext === 'opus' || ext === 'ogg') &&
+      coverJpgPath &&
+      fs.existsSync(coverJpgPath)
+    ) {
+      const picBlockB64 = this.buildFlacPictureBlockBase64(
+        fs.readFileSync(coverJpgPath)
+      );
       args.push('-metadata:s:a:0', `METADATA_BLOCK_PICTURE=${picBlockB64}`);
     }
 
     args.push(tmpOut);
 
-    await execFileAsync(this.binaryManager.ffmpegPath, args, {
-      timeout: 60000,
-      windowsHide: true,
-    });
-
-    atomicReplaceFile(tmpOut, opts.filePath);
+    try {
+      await execFileAsync(this.binaryManager.ffmpegPath, args, {
+        timeout: 60000,
+        windowsHide: true,
+      });
+      replaceFileCrossDriveSafe(tmpOut, opts.filePath);
+    } catch (err) {
+      if (fs.existsSync(tmpOut)) {
+        try {
+          fs.unlinkSync(tmpOut);
+        } catch {
+          // ignore
+        }
+      }
+      throw err;
+    }
   }
 
   private buildFlacPictureBlockBase64(jpegBuf: Buffer): string {
@@ -318,7 +398,7 @@ export class AudioTagger {
     const desc = Buffer.from('Front Cover', 'utf8');
     const header = Buffer.alloc(32 + mime.length + desc.length);
     let offset = 0;
-    header.writeUInt32BE(3, offset); // Type 3 = Cover (front)
+    header.writeUInt32BE(3, offset);
     offset += 4;
     header.writeUInt32BE(mime.length, offset);
     offset += 4;
@@ -328,13 +408,13 @@ export class AudioTagger {
     offset += 4;
     desc.copy(header, offset);
     offset += desc.length;
-    header.writeUInt32BE(0, offset); // width (0 = auto)
+    header.writeUInt32BE(0, offset);
     offset += 4;
-    header.writeUInt32BE(0, offset); // height
+    header.writeUInt32BE(0, offset);
     offset += 4;
-    header.writeUInt32BE(24, offset); // color depth
+    header.writeUInt32BE(24, offset);
     offset += 4;
-    header.writeUInt32BE(0, offset); // indexed colors
+    header.writeUInt32BE(0, offset);
     offset += 4;
     header.writeUInt32BE(jpegBuf.length, offset);
 

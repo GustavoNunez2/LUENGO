@@ -1,11 +1,13 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Disc3,
   Download,
+  ExternalLink,
   Headphones,
   Link2,
   Loader2,
   Search,
+  Settings,
   SlidersHorizontal,
   Sparkles,
   Zap,
@@ -14,6 +16,7 @@ import {
   AppSettings,
   SearchMode,
   SearchResponse,
+  SourcePlatform,
   UnifiedTrackResult,
 } from '@shared/types';
 import {
@@ -32,7 +35,19 @@ interface SearchViewProps {
   onPlayPreview: (playerTrack: ActivePlayerTrack) => void;
   onOpenInspector: (track: UnifiedTrackResult) => void;
   onQuickDownload: (track: UnifiedTrackResult) => void;
+  onOpenSettings?: () => void;
 }
+
+const FILTER_PLATFORMS: Array<{ id: 'all' | SourcePlatform; label: string }> = [
+  { id: 'all', label: 'Todos' },
+  { id: 'spotify', label: 'Spotify' },
+  { id: 'deezer', label: 'Deezer' },
+  { id: 'itunes', label: 'iTunes' },
+  { id: 'youtube', label: 'YouTube' },
+  { id: 'bandcamp', label: 'Bandcamp' },
+  { id: 'soundcloud', label: 'SoundCloud' },
+  { id: 'musicbrainz', label: 'MusicBrainz' },
+];
 
 function detectUrlBadge(input: string): string | null {
   const t = input.trim().toLowerCase();
@@ -59,15 +74,47 @@ export const SearchView: React.FC<SearchViewProps> = ({
   onPlayPreview,
   onOpenInspector,
   onQuickDownload,
+  onOpenSettings,
 }) => {
   const [query, setQuery] = useState(searchState?.query || '');
   const [mode, setMode] = useState<SearchMode>('unified');
+  const [platformFilter, setPlatformFilter] = useState<'all' | SourcePlatform>('all');
   const [loadingPreviewId, setLoadingPreviewId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setPlatformFilter('all');
+  }, [searchState?.query]);
 
   const detectedBadge = useMemo(() => detectUrlBadge(query), [query]);
   const defaultFormatLabel = useMemo(
-    () => buildPresetSelection(settings.defaultConversionPreset).label.replace(' (FFmpeg)', ''),
+    () =>
+      buildPresetSelection(settings.defaultConversionPreset).label.replace(
+        ' (FFmpeg)',
+        ''
+      ),
     [settings.defaultConversionPreset]
+  );
+
+  const platformCounts = useMemo(() => {
+    const counts: Record<string, number> = { all: searchState?.results.length || 0 };
+    for (const item of searchState?.results || []) {
+      for (const b of item.providerBadges) {
+        counts[b] = (counts[b] || 0) + 1;
+      }
+    }
+    return counts;
+  }, [searchState]);
+
+  const filteredResults = useMemo(() => {
+    if (!searchState) return [];
+    if (platformFilter === 'all') return searchState.results;
+    return searchState.results.filter((r) =>
+      r.providerBadges.includes(platformFilter)
+    );
+  }, [searchState, platformFilter]);
+
+  const hasSpotifyCredentials = Boolean(
+    settings.spotifyClientId?.trim() && settings.spotifyClientSecret?.trim()
   );
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -91,7 +138,6 @@ export const SearchView: React.FC<SearchViewProps> = ({
       return;
     }
 
-    // If direct stream without catalog previewUrl, inspect direct audio URL via yt-dlp
     const targetUrl =
       item.directStreamUrl || item.matchedCandidates?.[0]?.webpageUrl;
     if (!targetUrl) return;
@@ -117,7 +163,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5">
       {/* Universal Meta-Search Hero */}
       <div className="bg-gradient-to-br from-studio-850 via-studio-900 to-studio-850 border border-studio-700 rounded-2xl p-6 shadow-xl">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
@@ -214,6 +260,52 @@ export const SearchView: React.FC<SearchViewProps> = ({
         </div>
       </div>
 
+      {/* Platform Filter Tabs */}
+      {searchState && searchState.results.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          {FILTER_PLATFORMS.map((fp) => {
+            const count = platformCounts[fp.id] || 0;
+            const isActive = platformFilter === fp.id;
+            if (fp.id !== 'all' && fp.id !== 'spotify' && count === 0) return null;
+
+            return (
+              <button
+                key={fp.id}
+                onClick={() => setPlatformFilter(fp.id)}
+                className={`px-3 py-1.5 rounded-xl text-xs font-semibold border flex items-center gap-1.5 transition ${
+                  isActive
+                    ? 'bg-cyan-500/20 border-cyan-400 text-cyan-200'
+                    : 'bg-studio-900 border-studio-800 text-slate-400 hover:text-slate-200 hover:border-studio-700'
+                }`}
+              >
+                <span>{fp.label}</span>
+                <span className="px-1.5 py-0.2 rounded-full text-[10px] font-mono bg-studio-800 text-slate-300">
+                  {count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Optional Spotify Direct API Tip when filtering by Spotify without keys */}
+      {platformFilter === 'spotify' && !hasSpotifyCredentials && (
+        <div className="bg-emerald-950/25 border border-emerald-500/30 rounded-xl p-3.5 flex flex-wrap items-center justify-between gap-3">
+          <p className="text-xs text-emerald-200">
+            💡 Pegar cualquier link de <code className="text-emerald-300">open.spotify.com/track/...</code> funciona directo sin llaves. Las canciones debajo se cruzaron vía Songlink público; si querés búsqueda nativa completa en la API oficial de Spotify, podés cargar tu Client ID gratuito en Ajustes.
+          </p>
+          {onOpenSettings && (
+            <button
+              onClick={onOpenSettings}
+              className="px-3 py-1.5 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-200 border border-emerald-500/30 text-xs font-semibold flex items-center gap-1.5 transition"
+            >
+              <Settings className="w-3.5 h-3.5" />
+              Configurar Spotify API
+            </button>
+          )}
+        </div>
+      )}
+
       {/* Error Banner */}
       {searchError && (
         <div className="bg-rose-950/40 border border-rose-500/40 rounded-xl p-4 text-sm text-rose-200">
@@ -242,9 +334,9 @@ export const SearchView: React.FC<SearchViewProps> = ({
       )}
 
       {/* Results List */}
-      {searchState && searchState.results.length > 0 ? (
+      {searchState && filteredResults.length > 0 ? (
         <div className="space-y-2.5">
-          {searchState.results.map((item) => {
+          {filteredResults.map((item) => {
             const m = item.metadata;
             const canPreview =
               Boolean(item.previewUrl) ||
@@ -289,7 +381,8 @@ export const SearchView: React.FC<SearchViewProps> = ({
                         {m.title}
                       </h3>
                       {item.providerBadges.map((prov) => {
-                        const info = PLATFORM_LABELS[prov] || PLATFORM_LABELS.direct_url;
+                        const info =
+                          PLATFORM_LABELS[prov] || PLATFORM_LABELS.direct_url;
                         return (
                           <span
                             key={prov}
@@ -299,10 +392,23 @@ export const SearchView: React.FC<SearchViewProps> = ({
                           </span>
                         );
                       })}
+                      {m.spotifyUrl && (
+                        <button
+                          onClick={() =>
+                            window.luengoApi.openExternalUrl(m.spotifyUrl!)
+                          }
+                          className="text-[10px] text-emerald-400 hover:underline inline-flex items-center gap-0.5"
+                          title="Abrir ficha en Spotify"
+                        >
+                          <ExternalLink className="w-2.5 h-2.5" />
+                        </button>
+                      )}
                     </div>
 
                     <p className="text-xs text-slate-300 truncate mt-0.5">
-                      <span className="font-medium text-slate-200">{m.artist}</span>
+                      <span className="font-medium text-slate-200">
+                        {m.artist}
+                      </span>
                       {m.album ? ` • ${m.album}` : ''}
                       {m.year ? ` (${m.year})` : ''}
                       {m.genre ? ` • ${m.genre}` : ''}
@@ -372,7 +478,9 @@ export const SearchView: React.FC<SearchViewProps> = ({
         </div>
       ) : !searching && searchState ? (
         <div className="bg-studio-900 border border-studio-800 rounded-2xl p-12 text-center text-slate-400 text-sm">
-          No se encontraron coincidencias para "{searchState.query}". Probá con otro término o pegá una URL directa.
+          {platformFilter !== 'all'
+            ? `No hay resultados filtrados bajo "${PLATFORM_LABELS[platformFilter]?.label || platformFilter}". Probá cambiar a la pestaña "Todos".`
+            : `No se encontraron coincidencias para "${searchState.query}". Probá con otro término o pegá una URL directa.`}
         </div>
       ) : (
         !searching && (

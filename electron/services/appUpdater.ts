@@ -1,7 +1,32 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { app } from 'electron';
 import { autoUpdater, UpdateInfo } from 'electron-updater';
 import { AppUpdateState } from '../../shared/types';
 import { SettingsStore } from './settingsStore';
+
+function toFourPartVersion(ver: string): string {
+  const clean = ver.trim().replace(/^v/i, '');
+  const parts = clean.split('.');
+  return parts.length === 3 ? `${clean}.0` : clean;
+}
+
+function resolveInstalledDisplayVersion(): string {
+  try {
+    const pkgPath = path.join(app.getAppPath(), 'package.json');
+    if (fs.existsSync(pkgPath)) {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as {
+        displayVersion?: string;
+        version?: string;
+      };
+      if (pkg.displayVersion) return toFourPartVersion(pkg.displayVersion);
+      if (pkg.version) return toFourPartVersion(pkg.version);
+    }
+  } catch {
+    // fallback to app.getVersion()
+  }
+  return toFourPartVersion(app.getVersion());
+}
 
 export class AppUpdaterService {
   private state: AppUpdateState;
@@ -9,7 +34,7 @@ export class AppUpdaterService {
 
   constructor(private settingsStore: SettingsStore) {
     this.state = {
-      currentVersion: app.getVersion(),
+      currentVersion: resolveInstalledDisplayVersion(),
       isPackaged: app.isPackaged,
       status: app.isPackaged ? 'idle' : 'dev-mode',
     };
@@ -32,7 +57,7 @@ export class AppUpdaterService {
     autoUpdater.on('update-available', (info: UpdateInfo) => {
       this.updateState({
         status: 'available',
-        latestVersion: info.version,
+        latestVersion: toFourPartVersion(info.version),
         releaseDate: info.releaseDate,
         releaseNotes: this.normalizeReleaseNotes(info.releaseNotes),
       });
@@ -41,7 +66,7 @@ export class AppUpdaterService {
     autoUpdater.on('update-not-available', (info: UpdateInfo) => {
       this.updateState({
         status: 'not-available',
-        latestVersion: info.version,
+        latestVersion: toFourPartVersion(info.version),
         lastCheckedAt: new Date().toISOString(),
       });
     });
@@ -57,7 +82,7 @@ export class AppUpdaterService {
     autoUpdater.on('update-downloaded', (info: UpdateInfo) => {
       this.updateState({
         status: 'downloaded',
-        latestVersion: info.version,
+        latestVersion: toFourPartVersion(info.version),
         downloadPercent: 100,
       });
     });

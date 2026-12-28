@@ -1,6 +1,7 @@
-appId: com.luengo.audiosuite
-productName: Luengo Audio Suite
-copyright: Copyright © 2026 Luengo Audio Engineering
+appId: com.luengo.musicdownloader
+productName: Luengo Music Downloader
+buildVersion: "1.0.0.0"
+copyright: Copyright © 2026 Gustavo Nuñez
 
 directories:
   output: release
@@ -19,7 +20,7 @@ win:
       arch:
         - x64
   icon: build/icon.ico
-  artifactName: "Luengo-Audio-Suite-Setup-${version}.${ext}"
+  artifactName: "Luengo-Music-Downloader-Setup-v${buildVersion}.${ext}"
 
 nsis:
   oneClick: false
@@ -28,7 +29,7 @@ nsis:
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
-  shortcutName: "Luengo Audio Suite"
+  shortcutName: "Luengo Music Downloader"
   installerIcon: build/icon.ico
   uninstallerIcon: build/icon.ico
   installerHeaderIcon: build/icon.ico
