@@ -237,6 +237,24 @@ export function registerIpcHandlers(
     }
   });
 
+  ipcMain.handle(
+    'window:setTitleBarOverlay',
+    (_e, color: string, symbolColor: string) => {
+      const win = getMainWindow();
+      if (win && !win.isDestroyed() && typeof win.setTitleBarOverlay === 'function') {
+        try {
+          win.setTitleBarOverlay({
+            color,
+            symbolColor,
+            height: 38,
+          });
+        } catch {
+          // ignore on platforms without titleBarOverlay
+        }
+      }
+    }
+  );
+
   // Settings
   ipcMain.handle('settings:get', () => services.settingsStore.get());
 

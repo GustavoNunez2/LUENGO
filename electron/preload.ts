@@ -67,6 +67,9 @@ const api: LuengoIpcApi = {
   openExternalUrl: (url: string) =>
     ipcRenderer.invoke('shell:openExternal', url),
 
+  setTitleBarOverlay: (color: string, symbolColor: string) =>
+    ipcRenderer.invoke('window:setTitleBarOverlay', color, symbolColor),
+
   onDownloadsUpdated: (cb: (tasks: DownloadTask[]) => void) => {
     const listener = (_event: Electron.IpcRendererEvent, tasks: DownloadTask[]) =>
       cb(tasks);

@@ -6,6 +6,7 @@ import {
   DownloadCloud,
   Library,
   Loader2,
+  Palette,
   Rocket,
   Search,
   Settings,
@@ -21,17 +22,28 @@ import {
   SearchMode,
   SearchResponse,
   TrackMetadata,
+  UiPresetId,
+  UiThemeMode,
   UnifiedTrackResult,
 } from '@shared/types';
+import { AppUpdateModal } from './components/AppUpdateModal';
 import { DownloadsView } from './components/DownloadsView';
 import { FormatInspectorModal } from './components/FormatInspectorModal';
 import { LibraryView } from './components/LibraryView';
 import { ActivePlayerTrack, MiniPlayer } from './components/MiniPlayer';
 import { SearchView } from './components/SearchView';
+import { ThemePresetsView } from './components/ThemePresetsView';
 import { UpdatesAndSettingsView } from './components/UpdatesAndSettingsView';
 import { buildPresetSelection } from './constants/formats';
+import { getPresetDefinition } from './constants/themes';
 
-type NavTab = 'search' | 'downloads' | 'library' | 'updates' | 'settings';
+type NavTab =
+  | 'search'
+  | 'downloads'
+  | 'library'
+  | 'appearance'
+  | 'updates'
+  | 'settings';
 
 export const App: React.FC = () => {
   const [activeNav, setActiveNav] = useState<NavTab>('search');
@@ -52,10 +64,13 @@ export const App: React.FC = () => {
     githubRepo: 'LUENGO',
     spotifyClientId: '',
     spotifyClientSecret: '',
+    uiPreset: 'brutalism',
+    uiThemeMode: 'dark',
   });
 
   const [binaryStatus, setBinaryStatus] = useState<BinarySuiteStatus | null>(null);
   const [appUpdateState, setAppUpdateState] = useState<AppUpdateState | null>(null);
+  const [isUpdateModalOpen, setIsUpdateModalOpen] = useState(false);
   const [downloads, setDownloads] = useState<DownloadTask[]>([]);
   const [library, setLibrary] = useState<LibraryItem[]>([]);
 
@@ -75,12 +90,38 @@ export const App: React.FC = () => {
     }, 4200);
   };
 
+  const handleAppUpdateState = (state: AppUpdateState) => {
+    setAppUpdateState(state);
+    if (state.status === 'available' || state.status === 'downloaded') {
+      setIsUpdateModalOpen(true);
+    }
+  };
+
+  useEffect(() => {
+    const root = document.documentElement;
+    root.dataset.preset = settings.uiPreset;
+    root.dataset.themeMode = settings.uiThemeMode;
+
+    const palette = getPresetDefinition(settings.uiPreset).modes[
+      settings.uiThemeMode
+    ];
+    const api = window.luengoApi;
+    if (api?.setTitleBarOverlay) {
+      api
+        .setTitleBarOverlay(palette.titleBarColor, palette.titleBarSymbolColor)
+        .catch(() => {});
+    }
+  }, [settings.uiPreset, settings.uiThemeMode]);
+
   useEffect(() => {
     if (!window.luengoApi) return;
 
     window.luengoApi.getSettings().then(setSettings).catch(() => {});
     window.luengoApi.getBinaryStatus().then(setBinaryStatus).catch(() => {});
-    window.luengoApi.getAppUpdateState().then(setAppUpdateState).catch(() => {});
+    window.luengoApi
+      .getAppUpdateState()
+      .then(handleAppUpdateState)
+      .catch(() => {});
     window.luengoApi.getDownloads().then(setDownloads).catch(() => {});
     window.luengoApi.getLibrary().then(setLibrary).catch(() => {});
 
@@ -97,7 +138,7 @@ export const App: React.FC = () => {
     });
 
     const unsubUpdater = window.luengoApi.onAppUpdateStateChanged((st) => {
-      setAppUpdateState(st);
+      handleAppUpdateState(st);
     });
 
     return () => {
@@ -269,6 +310,18 @@ export const App: React.FC = () => {
               )}
             </button>
 
+            <button
+              onClick={() => setActiveNav('appearance')}
+              className={`w-full px-3.5 py-2.5 rounded-xl text-xs font-semibold flex items-center gap-3 transition ${
+                activeNav === 'appearance'
+                  ? 'bg-gradient-to-r from-cyan-500/20 to-emerald-500/10 text-cyan-300 border border-cyan-500/30'
+                  : 'text-slate-400 hover:text-white hover:bg-studio-850'
+              }`}
+            >
+              <Palette className="w-4 h-4" />
+              Estilos & Vistas
+            </button>
+
             <div className="pt-3 mt-3 border-t border-studio-800 space-y-1.5">
               <button
                 onClick={() => setActiveNav('updates')}
@@ -380,6 +433,23 @@ export const App: React.FC = () => {
             />
           )}
 
+          {activeNav === 'appearance' && (
+            <ThemePresetsView
+              currentPreset={settings.uiPreset}
+              currentMode={settings.uiThemeMode}
+              onApplyPresetAndMode={async (
+                uiPreset: UiPresetId,
+                uiThemeMode: UiThemeMode
+              ) => {
+                const next = await window.luengoApi.updateSettings({
+                  uiPreset,
+                  uiThemeMode,
+                });
+                setSettings(next);
+              }}
+            />
+          )}
+
           {(activeNav === 'updates' || activeNav === 'settings') && (
             <UpdatesAndSettingsView
               section={activeNav}
@@ -411,7 +481,7 @@ export const App: React.FC = () => {
               }}
               onCheckAppUpdates={async () => {
                 const st = await window.luengoApi.checkForAppUpdates();
-                setAppUpdateState(st);
+                handleAppUpdateState(st);
               }}
               onDownloadAppUpdate={() => window.luengoApi.downloadAppUpdate()}
               onQuitAndInstallAppUpdate={() =>
@@ -459,6 +529,18 @@ export const App: React.FC = () => {
             setLibrary(list);
             showToast('Etiquetas, DSP y portada guardados en el archivo');
           }}
+        />
+      )}
+
+      {isUpdateModalOpen && appUpdateState && (
+        <AppUpdateModal
+          updateState={appUpdateState}
+          isOpen={isUpdateModalOpen}
+          onClose={() => setIsUpdateModalOpen(false)}
+          onDownload={() => window.luengoApi.downloadAppUpdate()}
+          onQuitAndInstall={() =>
+            window.luengoApi.quitAndInstallAppUpdate()
+          }
         />
       )}
 

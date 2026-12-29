@@ -209,6 +209,15 @@ export interface LibraryItem {
 
 export type YtDlpChannel = 'stable' | 'nightly';
 
+export type UiPresetId =
+  | 'pixel'
+  | 'brutalism'
+  | 'glassmorphism'
+  | 'retro-os'
+  | 'neumorphism';
+
+export type UiThemeMode = 'dark' | 'light';
+
 export interface AppSettings {
   downloadDir: string;
   maxConcurrentDownloads: number; // 1..5
@@ -225,6 +234,8 @@ export interface AppSettings {
   githubRepo: string;
   spotifyClientId: string;
   spotifyClientSecret: string;
+  uiPreset: UiPresetId;
+  uiThemeMode: UiThemeMode;
 }
 
 export interface SingleBinaryInfo {
@@ -322,8 +333,9 @@ export interface LuengoIpcApi {
   downloadAppUpdate: () => Promise<void>;
   quitAndInstallAppUpdate: () => Promise<void>;
 
-  // External link helper
+  // External link & window chrome helpers
   openExternalUrl: (url: string) => Promise<void>;
+  setTitleBarOverlay: (color: string, symbolColor: string) => Promise<void>;
 
   // Event Subscriptions
   onDownloadsUpdated: (cb: (tasks: DownloadTask[]) => void) => () => void;

@@ -48,6 +48,8 @@ export class SettingsStore {
       githubRepo: 'LUENGO',
       spotifyClientId: '',
       spotifyClientSecret: '',
+      uiPreset: 'pixel',
+      uiThemeMode: 'dark',
     };
   }
 
@@ -56,9 +58,30 @@ export class SettingsStore {
     try {
       if (fs.existsSync(this.filePath)) {
         const raw = JSON.parse(fs.readFileSync(this.filePath, 'utf8'));
+        const storedPreset = String(raw.uiPreset ?? '');
+        const legacyPresets: Record<string, AppSettings['uiPreset']> = {
+          studio: 'glassmorphism',
+          brutalist: 'brutalism',
+          terminal: 'retro-os',
+          hardware: 'neumorphism',
+          acid: 'brutalism',
+          cyberpunk: 'glassmorphism',
+          vinyl: 'neumorphism',
+        };
+        const validPresets: AppSettings['uiPreset'][] = [
+          'pixel',
+          'brutalism',
+          'glassmorphism',
+          'retro-os',
+          'neumorphism',
+        ];
         const merged: AppSettings = {
           ...defaults,
           ...raw,
+          uiPreset: validPresets.includes(storedPreset as AppSettings['uiPreset'])
+            ? (storedPreset as AppSettings['uiPreset'])
+            : legacyPresets[storedPreset] || defaults.uiPreset,
+          uiThemeMode: raw.uiThemeMode === 'light' ? 'light' : 'dark',
           maxConcurrentDownloads: Math.min(
             5,
             Math.max(1, Number(raw.maxConcurrentDownloads ?? defaults.maxConcurrentDownloads))
