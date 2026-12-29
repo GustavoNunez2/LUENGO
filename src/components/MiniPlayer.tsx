@@ -43,6 +43,44 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({
   const [volume, setVolume] = useState(0.85);
   const [muted, setMuted] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+  const [waveform, setWaveform] = useState<number[]>([]);
+  const [waveformLoading, setWaveformLoading] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    setWaveform([]);
+    setWaveformLoading(false);
+
+    if (!track?.audioUrl) return;
+
+    let filePath: string | null = null;
+    try {
+      const mediaUrl = new URL(track.audioUrl);
+      if (mediaUrl.protocol === 'luengo-media:') {
+        filePath = mediaUrl.searchParams.get('path');
+      }
+    } catch {
+      return;
+    }
+
+    if (!filePath) return;
+    setWaveformLoading(true);
+    window.luengoApi
+      .getAudioWaveform(filePath, 100)
+      .then((peaks) => {
+        if (active) setWaveform(peaks);
+      })
+      .catch(() => {
+        if (active) setWaveform([]);
+      })
+      .finally(() => {
+        if (active) setWaveformLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [track?.audioUrl]);
 
   useEffect(() => {
     if (!track || !audioRef.current) return;
@@ -87,6 +125,28 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({
     if (audioRef.current) {
       audioRef.current.currentTime = next;
     }
+  };
+
+  const seekFromPointer = (event: React.PointerEvent<HTMLDivElement>) => {
+    if (!audioRef.current || duration <= 0) return;
+    const bounds = event.currentTarget.getBoundingClientRect();
+    const ratio = Math.min(1, Math.max(0, (event.clientX - bounds.left) / bounds.width));
+    const nextTime = ratio * duration;
+    audioRef.current.currentTime = nextTime;
+    setCurrentTime(nextTime);
+  };
+
+  const handleWaveformKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!audioRef.current || duration <= 0) return;
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+    event.preventDefault();
+    const direction = event.key === 'ArrowRight' ? 1 : -1;
+    const nextTime = Math.min(
+      duration,
+      Math.max(0, currentTime + direction * Math.max(1, duration / 100))
+    );
+    audioRef.current.currentTime = nextTime;
+    setCurrentTime(nextTime);
   };
 
   const camelotColor = getCamelotColor(track.camelot);
@@ -165,15 +225,55 @@ export const MiniPlayer: React.FC<MiniPlayerProps> = ({
             <span className="text-[11px] font-mono text-slate-400 w-10 text-right">
               {formatDuration(currentTime)}
             </span>
-            <input
-              type="range"
-              min={0}
-              max={duration > 0 ? duration : 30}
-              step={0.1}
-              value={currentTime}
-              onChange={handleSeek}
-              className="flex-1 accent-cyan-400 h-1.5 bg-studio-700 rounded-lg cursor-pointer"
-            />
+            {waveform.length > 0 ? (
+              <div
+                role="slider"
+                aria-label="Posición de reproducción"
+                aria-valuemin={0}
+                aria-valuemax={duration}
+                aria-valuenow={currentTime}
+                tabIndex={0}
+                onPointerDown={(event) => {
+                  event.currentTarget.setPointerCapture(event.pointerId);
+                  seekFromPointer(event);
+                }}
+                onPointerMove={(event) => {
+                  if (event.buttons !== 0) seekFromPointer(event);
+                }}
+                onKeyDown={handleWaveformKeyDown}
+                className="flex-1 h-8 flex items-center gap-[2px] cursor-pointer touch-none"
+              >
+                {waveform.map((peak, index) => {
+                  const playedThrough =
+                    duration > 0 && index / waveform.length <= currentTime / duration;
+                  return (
+                    <span
+                      key={index}
+                      className="flex-1 min-w-[2px] rounded-sm"
+                      style={{
+                        height: `${Math.max(8, peak * 100)}%`,
+                        backgroundColor: playedThrough
+                          ? 'var(--theme-accent)'
+                          : 'var(--theme-muted)',
+                        opacity: playedThrough ? 1 : 0.35,
+                      }}
+                    />
+                  );
+                })}
+              </div>
+            ) : (
+              <input
+                type="range"
+                min={0}
+                max={duration > 0 ? duration : 30}
+                step={0.1}
+                value={currentTime}
+                onChange={handleSeek}
+                aria-label={waveformLoading ? 'Cargando forma de onda' : 'Posición de reproducción'}
+                className="flex-1 h-1.5 bg-studio-700 rounded-lg cursor-pointer"
+                style={{ accentColor: 'var(--theme-accent)' }}
+              />
+            )}
             <span className="text-[11px] font-mono text-slate-400 w-10">
               {formatDuration(duration)}
             </span>

@@ -8,13 +8,27 @@ import {
   LuengoIpcApi,
   RetagRequest,
   SearchMode,
+  SpotifyAlbumDetail,
+  SpotifyAlbumPage,
+  SpotifyArtist,
   TrackMetadata,
   UnifiedTrackResult,
 } from '../shared/types';
 
 const api: LuengoIpcApi = {
-  searchUnified: (query: string, mode?: SearchMode) =>
-    ipcRenderer.invoke('search:unified', query, mode),
+  searchUnified: (query: string, mode?: SearchMode, offset?: number) =>
+    ipcRenderer.invoke('search:unified', query, mode, offset),
+  searchSpotifyArtists: (query: string): Promise<SpotifyArtist[]> =>
+    ipcRenderer.invoke('search:spotifyArtists', query),
+  getSpotifyArtistAlbums: (
+    artistId: string,
+    offset?: number
+  ): Promise<SpotifyAlbumPage> =>
+    ipcRenderer.invoke('search:spotifyArtistAlbums', artistId, offset),
+  getSpotifyAlbumDetail: (albumId: string): Promise<SpotifyAlbumDetail> =>
+    ipcRenderer.invoke('search:spotifyAlbumDetail', albumId),
+  getAudioWaveform: (filePath: string, bars?: number) =>
+    ipcRenderer.invoke('audio:waveform', filePath, bars),
   resolveSmartCandidates: (track: UnifiedTrackResult) =>
     ipcRenderer.invoke('search:candidates', track),
   inspectFormats: (sourceUrl: string) =>
@@ -31,10 +45,20 @@ const api: LuengoIpcApi = {
     ipcRenderer.invoke('downloads:cancel', taskId),
   retryDownload: (taskId: string) =>
     ipcRenderer.invoke('downloads:retry', taskId),
+  retryDownloadWithSource: (taskId: string, sourceUrl: string) =>
+    ipcRenderer.invoke('downloads:retryWithSource', taskId, sourceUrl),
   removeDownload: (taskId: string) =>
     ipcRenderer.invoke('downloads:remove', taskId),
   clearCompletedDownloads: () =>
     ipcRenderer.invoke('downloads:clearCompleted'),
+  getQueueRecoveryStatus: () =>
+    ipcRenderer.invoke('downloads:recoveryStatus'),
+  resumePersistedQueue: () =>
+    ipcRenderer.invoke('downloads:resumePersisted'),
+  discardPersistedQueue: () =>
+    ipcRenderer.invoke('downloads:discardPersisted'),
+  toggleQueuePaused: () =>
+    ipcRenderer.invoke('downloads:togglePaused'),
 
   getLibrary: () => ipcRenderer.invoke('library:list'),
   removeLibraryItem: (id: string, deleteFileFromDisk?: boolean) =>
@@ -58,6 +82,10 @@ const api: LuengoIpcApi = {
   checkEngineUpdates: () => ipcRenderer.invoke('binaries:checkUpdates'),
   installOrUpdateEngines: (force?: boolean) =>
     ipcRenderer.invoke('binaries:installOrUpdate', force),
+  checkYtDlpUpdate: () =>
+    ipcRenderer.invoke('binaries:checkYtDlpUpdate'),
+  updateYtDlp: () =>
+    ipcRenderer.invoke('binaries:updateYtDlp'),
 
   getAppUpdateState: () => ipcRenderer.invoke('updater:getState'),
   checkForAppUpdates: () => ipcRenderer.invoke('updater:check'),

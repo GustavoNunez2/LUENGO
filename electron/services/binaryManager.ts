@@ -272,6 +272,69 @@ export class BinaryManager {
     return { ytDlpRelease, ffmpegRelease, status: this.getStatus() };
   }
 
+  public async checkYtDlpUpdate(): Promise<BinarySuiteStatus> {
+    if (this.status.busy) {
+      throw new Error('No se puede consultar yt-dlp mientras otro motor se actualiza');
+    }
+
+    await this.probeInstalledBinaries();
+    const channel = this.settingsStore.get().ytDlpChannel;
+    const release = await fetchJson<GithubReleaseResponse>(
+      `https://api.github.com/repos/${this.getYtDlpRepoForChannel(channel)}/releases/latest`
+    );
+    const currentVersion = (this.status.ytDlp.version || '').replace(/^v/i, '');
+    const latestVersion = release.tag_name.replace(/^v/i, '');
+    const nowIso = new Date().toISOString();
+
+    this.status.ytDlp.latestVersion = latestVersion;
+    this.status.ytDlp.lastCheckedAt = nowIso;
+    this.status.ytDlp.updateAvailable =
+      !this.status.ytDlp.installed ||
+      currentVersion !== latestVersion ||
+      this.meta.ytDlpChannel !== channel;
+    this.meta.lastCheckedAt = nowIso;
+    this.saveMeta();
+    this.emit();
+    return this.getStatus();
+  }
+
+  public async updateYtDlpOnly(): Promise<BinarySuiteStatus> {
+    if (this.status.busy) {
+      throw new Error('Otro motor multimedia ya se está actualizando');
+    }
+
+    this.status.busy = true;
+    this.status.lastError = undefined;
+    this.status.currentAction = 'Consultando el release oficial de yt-dlp...';
+    this.status.progressPercent = 0;
+    this.emit();
+
+    try {
+      await this.probeInstalledBinaries();
+      const channel = this.settingsStore.get().ytDlpChannel;
+      const release = await fetchJson<GithubReleaseResponse>(
+        `https://api.github.com/repos/${this.getYtDlpRepoForChannel(channel)}/releases/latest`
+      );
+      this.status.ytDlp.latestVersion = release.tag_name.replace(/^v/i, '');
+      this.status.currentAction = 'Descargando y verificando yt-dlp.exe...';
+      this.emit();
+      await this.downloadAndVerifyYtDlp(release);
+      await this.probeInstalledBinaries();
+      this.status.ytDlp.updateAvailable = false;
+      this.status.currentAction = undefined;
+      this.status.progressPercent = 100;
+    } catch (err) {
+      this.status.lastError = err instanceof Error ? err.message : String(err);
+      this.status.currentAction = undefined;
+      throw err;
+    } finally {
+      this.status.busy = false;
+      this.emit();
+    }
+
+    return this.getStatus();
+  }
+
   public async ensureInstalledAndUpdated(options: {
     checkUpdates: boolean;
     forceReinstall?: boolean;

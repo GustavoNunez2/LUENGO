@@ -46,12 +46,13 @@
 
 ### 1.2 Mapa de Pantallas
 
-1. **Explorar & Buscar (`SearchView.tsx`):** Búsqueda por texto o URL pegada, **Smart Match** automático para links de Spotify/Apple Music/Deezer y pestañas de filtro por plataforma (`Todos`, `Spotify`, `Deezer`, `iTunes`, `YouTube`, `Bandcamp`, `SoundCloud`, `MusicBrainz`).
+1. **Explorar & Buscar (`SearchView.tsx`):** Búsqueda por texto o URL pegada, orden por relevancia/álbum/título/artista/año y carga de más resultados en proveedores compatibles. La pestaña **Discografía de artista** permite elegir entre coincidencias de Spotify, filtrar/ordenar álbumes, consultar el tracklist completo y encolar una canción o el álbum entero. El álbum completo se guarda en una subcarpeta `<Álbum> - <Artista>`; la descarga individual conserva la carpeta de salida normal. También incluye **Smart Match** para links de Spotify/Apple Music/Deezer y pestañas de filtro por plataforma (`Todos`, `Spotify`, `Deezer`, `iTunes`, `YouTube`, `Bandcamp`, `SoundCloud`, `MusicBrainz`).
 2. **Modal Formatos / Metadata / Letras (`FormatInspectorModal.tsx`):** Selector de fuentes Smart Match, streams nativos (`yt-dlp -J`) vs. 8 presets FFmpeg, editor completo de metadata HD y visor/editor de letras sincronizadas `LRCLIB`.
-3. **Cola de Descargas (`DownloadsView.tsx`):** Seguimiento por etapas en tiempo real (`En Cola` → `Smart Match` → `Descargando` → `FFmpeg Audio` → `DSP BPM/Key/LUFS` → `Tags HD & .LRC` → `Completado`) con failover automático.
+3. **Cola de Descargas (`DownloadsView.tsx`):** Seguimiento por etapas en tiempo real con failover automático, reintento desde hasta tres fuentes alternativas y recuperación de trabajos pendientes al reiniciar.
 4. **Biblioteca & Historial (`LibraryView.tsx`):** Filtro instantáneo por texto/ISRC/BPM/Camelot (`8A`, `10B`), reproducción completa local (`luengo-media://`), importación de archivos del disco y `Re-Tag / DSP`.
-5. **Centro Actualizaciones y Ajustes (`UpdatesAndSettingsView.tsx`):** Control de motores sidecar (`Stable`/`Nightly` + SHA-256), actualizador del `.exe` (`v1.0.0.0`) y preferencias generales.
-6. **MiniPlayer (`MiniPlayer.tsx`):** Reproductor inferior persistente para previews y pistas locales.
+5. **Centro Actualizaciones y Ajustes (`UpdatesAndSettingsView.tsx`):** Control de motores sidecar (`Stable`/`Nightly` + SHA-256), actualizador seguro y dedicado de `yt-dlp.exe`, actualizador del `.exe` y preferencias generales.
+6. **MiniPlayer (`MiniPlayer.tsx`):** Reproductor inferior persistente con waveform y seek para archivos locales; usa un control de progreso de respaldo mientras genera la forma de onda o si el archivo no está disponible.
+7. **Bandeja del sistema:** En Windows permite mostrar Luengo, pausar/reanudar la cola y salir. El cierre puede minimizar a la bandeja siempre o solo cuando hay descargas activas; las notificaciones de álbumes están activadas por defecto.
 
 ---
 
@@ -102,7 +103,7 @@
 ## 5. Actualización de Motores (`yt-dlp`, `FFmpeg`, `FFprobe`) y Error HTTP 403 de GitHub
 
 - Los binarios viven en `%APPDATA%\luengo-audio-suite\bin` con validación `SHA2-256SUMS` y reemplazo atómico.
-- **Error `HTTP 403` de GitHub API:** Ocurre cuando se supera el límite gratuito de 60 consultas/hora por IP hacia `api.github.com`. Si los motores ya figuran como `ACTIVO`, las descargas siguen funcionando normalmente. Para actualizar `yt-dlp.exe` sin usar la API JSON, ejecutar `& "$env:APPDATA\luengo-audio-suite\bin\yt-dlp.exe" -U`.
+- **Error `HTTP 403` de GitHub API:** Ocurre cuando se supera el límite gratuito de 60 consultas/hora por IP hacia `api.github.com`. Si los motores ya figuran como `ACTIVO`, las descargas siguen funcionando normalmente. La tarjeta **Actualizador de yt-dlp** permite verificar e instalar la release oficial; la comprobación silenciosa al iniciar es opcional y está desactivada por defecto.
 - **Si falla un extractor:** En *Centro Actualizaciones*, cambiar al canal **`Nightly`** y pulsar **`Instalar / Actualizar Ahora`**.
 
 ---

@@ -12,6 +12,7 @@ import {
   DownloadTask,
   ExportFormatSelection,
   LibraryItem,
+  QueueRecoveryStatus,
 } from '../../shared/types';
 import { BinaryManager } from './binaryManager';
 import { DspAnalyzer } from './dspAnalyzer';
@@ -21,6 +22,7 @@ import { MetaSearchService } from './providers/metaSearchService';
 import { detectPlatformFromUrlOrExtractor } from './providers/ytdlpProvider';
 import { SettingsStore } from './settingsStore';
 import { AudioTagger } from './tagger';
+import { atomicReplaceFile } from './zipExtractor';
 
 const execFileAsync = promisify(execFile);
 
@@ -32,18 +34,59 @@ function getStagingDir(): string {
   }
 }
 
+function getQueueStatePath(): string {
+  try {
+    return path.join(app.getPath('userData'), 'queue-state.json');
+  } catch {
+    return path.join(os.tmpdir(), `luengo-queue-state-${process.pid}.json`);
+  }
+}
+
 interface InternalJob {
   task: DownloadTask;
   request: DownloadRequest;
+  outputDirectory?: string;
   isRunning: boolean;
   activeProcess?: ChildProcess;
   cancelled?: boolean;
+  restored?: boolean;
+}
+
+interface PersistedQueueState {
+  version: 1;
+  paused: boolean;
+  jobs: Array<{
+    task: DownloadTask;
+    request: DownloadRequest;
+    outputDirectory?: string;
+  }>;
+}
+
+function sanitizeOutputSubdir(name: string): string {
+  let safeName = name
+    .replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/[. ]+$/g, '')
+    .slice(0, 120)
+    .replace(/[. ]+$/g, '');
+
+  if (!safeName) safeName = 'Album - Artist';
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i.test(safeName)) {
+    safeName = `_${safeName}`;
+  }
+  return safeName;
 }
 
 export class DownloadManager {
   private jobs: InternalJob[] = [];
   private runningCount = 0;
   private stagingDir: string;
+  private queueStatePath: string;
+  private persistTimer: ReturnType<typeof setTimeout> | null = null;
+  private queuePaused = false;
+  private awaitingRecoveryDecision = false;
+  private restoredPendingCount = 0;
   private listeners: Set<(tasks: DownloadTask[]) => void> = new Set();
 
   constructor(
@@ -56,7 +99,9 @@ export class DownloadManager {
     private libraryStore: LibraryStore
   ) {
     this.stagingDir = getStagingDir();
+    this.queueStatePath = getQueueStatePath();
     fs.mkdirSync(this.stagingDir, { recursive: true });
+    this.restoreQueueState();
   }
 
   public onTasksUpdated(cb: (tasks: DownloadTask[]) => void): () => void {
@@ -69,6 +114,7 @@ export class DownloadManager {
     for (const cb of this.listeners) {
       cb(snapshot);
     }
+    this.scheduleQueueStatePersistence();
   }
 
   public getTasks(): DownloadTask[] {
@@ -77,6 +123,28 @@ export class DownloadManager {
 
   public enqueue(req: DownloadRequest): DownloadTask {
     const id = crypto.randomUUID();
+    const baseDirectory = path.resolve(this.settingsStore.get().downloadDir);
+    const outputSubdir = req.outputSubdir?.trim()
+      ? sanitizeOutputSubdir(req.outputSubdir)
+      : undefined;
+    const normalizedRequest: DownloadRequest = {
+      ...req,
+      outputSubdir,
+    };
+    let outputDirectory = baseDirectory;
+    if (req.outputSubdir?.trim()) {
+      outputDirectory = path.resolve(baseDirectory, outputSubdir!);
+      const relativePath = path.relative(baseDirectory, outputDirectory);
+      if (
+        relativePath === '..' ||
+        relativePath.startsWith(`..${path.sep}`) ||
+        path.isAbsolute(relativePath)
+      ) {
+        throw new Error('La subcarpeta de descarga debe estar dentro de la carpeta de salida');
+      }
+      fs.mkdirSync(outputDirectory, { recursive: true });
+    }
+
     const mergedMeta = {
       ...req.track.metadata,
       ...(req.customMetadata || {}),
@@ -102,10 +170,21 @@ export class DownloadManager {
       sourcePlatform,
       format: req.format,
       metadata: mergedMeta,
+      targetFolder: outputDirectory,
+      outputSubdir,
+      albumContext: req.albumContext,
+      embedLyrics: req.embedLyrics,
+      saveLrcSidecar: req.saveLrcSidecar,
+      runLocalDsp: req.runLocalDsp,
       lyrics: req.lyricsOverride,
     };
 
-    this.jobs.unshift({ task, request: req, isRunning: false });
+    this.jobs.unshift({
+      task,
+      request: normalizedRequest,
+      outputDirectory,
+      isRunning: false,
+    });
     this.emit();
     this.pumpQueue();
     return JSON.parse(JSON.stringify(task));
@@ -147,6 +226,215 @@ export class DownloadManager {
     this.pumpQueue();
   }
 
+  public retryWithSource(taskId: string, sourceUrl: string): void {
+    const job = this.jobs.find((j) => j.task.id === taskId);
+    if (!job) throw new Error('No se encontró la descarga para reintentar');
+    if (job.isRunning) throw new Error('La descarga ya está en ejecución');
+    if (job.task.stage !== 'failed' && job.task.stage !== 'cancelled') {
+      throw new Error('Solo se pueden reintentar descargas fallidas o canceladas');
+    }
+
+    let parsedUrl: URL;
+    try {
+      parsedUrl = new URL(sourceUrl);
+    } catch {
+      throw new Error('La URL de la fuente alternativa no es válida');
+    }
+    if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+      throw new Error('La fuente alternativa debe usar HTTP o HTTPS');
+    }
+
+    job.cancelled = false;
+    job.request = { ...job.request, selectedSourceUrl: sourceUrl };
+    job.task.sourceUrl = sourceUrl;
+    job.task.sourcePlatform = detectPlatformFromUrlOrExtractor(sourceUrl);
+    job.task.error = undefined;
+    job.task.stage = 'queued';
+    job.task.stageDetail = 'Reintentando desde una fuente alternativa...';
+    job.task.progressPercent = 0;
+    job.task.downloadedBytes = undefined;
+    job.task.totalBytes = undefined;
+    job.task.speedText = undefined;
+    job.task.etaText = undefined;
+    this.emit();
+    this.pumpQueue();
+  }
+
+  public getQueueRecoveryStatus(): QueueRecoveryStatus {
+    return {
+      pendingCount: this.awaitingRecoveryDecision
+        ? this.restoredPendingCount
+        : 0,
+      paused: this.queuePaused,
+    };
+  }
+
+  public resumePersistedQueue(): void {
+    this.awaitingRecoveryDecision = false;
+    this.restoredPendingCount = 0;
+    this.queuePaused = false;
+    this.emit();
+    this.pumpQueue();
+  }
+
+  public discardPersistedQueue(): void {
+    this.jobs = this.jobs.filter((job) => !job.restored);
+    this.awaitingRecoveryDecision = false;
+    this.restoredPendingCount = 0;
+    this.queuePaused = false;
+    this.emit();
+  }
+
+  public toggleQueuePaused(): boolean {
+    return this.setQueuePaused(!this.queuePaused);
+  }
+
+  public setQueuePaused(paused: boolean): boolean {
+    this.queuePaused = paused;
+    this.emit();
+    if (!this.queuePaused) this.pumpQueue();
+    return this.queuePaused;
+  }
+
+  public isQueuePaused(): boolean {
+    return this.queuePaused;
+  }
+
+  public getActiveDownloadCount(): number {
+    return this.jobs.filter(
+      (job) =>
+        job.task.stage === 'resolving' ||
+        job.task.stage === 'downloading' ||
+        job.task.stage === 'converting' ||
+        job.task.stage === 'analyzing' ||
+        job.task.stage === 'tagging'
+    ).length;
+  }
+
+  public flushQueueState(): void {
+    if (this.persistTimer) {
+      clearTimeout(this.persistTimer);
+      this.persistTimer = null;
+    }
+    this.persistQueueState();
+  }
+
+  private restoreQueueState(): void {
+    if (!fs.existsSync(this.queueStatePath)) return;
+    try {
+      const state = JSON.parse(
+        fs.readFileSync(this.queueStatePath, 'utf8')
+      ) as Partial<PersistedQueueState>;
+      if (state.version !== 1 || !Array.isArray(state.jobs)) {
+        throw new Error('Formato desconocido en queue-state.json');
+      }
+
+      this.queuePaused = Boolean(state.paused);
+      for (const entry of state.jobs) {
+        if (!entry?.task?.id || !entry.request?.track) continue;
+        const task = entry.task;
+        if (task.stage === 'completed' || task.stage === 'cancelled') continue;
+
+        const wasInterrupted =
+          task.stage === 'resolving' ||
+          task.stage === 'downloading' ||
+          task.stage === 'converting' ||
+          task.stage === 'analyzing' ||
+          task.stage === 'tagging';
+        if (wasInterrupted) {
+          task.stage = 'queued';
+          task.stageDetail = 'Descarga pendiente restaurada de la sesión anterior';
+          task.progressPercent = 0;
+          task.speedText = undefined;
+          task.etaText = undefined;
+          task.downloadedBytes = undefined;
+          task.totalBytes = undefined;
+          this.restoredPendingCount++;
+        } else if (task.stage === 'queued') {
+          task.stageDetail = 'Pendiente restaurada de la sesión anterior';
+          task.progressPercent = 0;
+          this.restoredPendingCount++;
+        } else if (task.stage !== 'failed') {
+          continue;
+        }
+
+        const outputDirectory =
+          entry.outputDirectory ||
+          task.targetFolder ||
+          path.resolve(this.settingsStore.get().downloadDir);
+        task.targetFolder = outputDirectory;
+        this.jobs.push({
+          task,
+          request: entry.request,
+          outputDirectory,
+          isRunning: false,
+          restored: true,
+        });
+      }
+
+      this.awaitingRecoveryDecision = this.restoredPendingCount > 0;
+      if (!this.awaitingRecoveryDecision) {
+        this.queuePaused = false;
+        if (state.paused) this.persistQueueState();
+      }
+    } catch (err) {
+      console.error('[downloads] No se pudo restaurar queue-state.json:', err);
+      this.jobs = [];
+      this.queuePaused = false;
+      this.restoredPendingCount = 0;
+      this.awaitingRecoveryDecision = false;
+    }
+  }
+
+  private scheduleQueueStatePersistence(): void {
+    if (this.persistTimer) clearTimeout(this.persistTimer);
+    this.persistTimer = setTimeout(() => {
+      this.persistTimer = null;
+      this.persistQueueState();
+    }, 350);
+  }
+
+  private persistQueueState(): void {
+    const jobs = this.jobs
+      .filter(
+        (job) =>
+          job.task.stage === 'queued' ||
+          job.task.stage === 'resolving' ||
+          job.task.stage === 'downloading' ||
+          job.task.stage === 'converting' ||
+          job.task.stage === 'analyzing' ||
+          job.task.stage === 'tagging' ||
+          job.task.stage === 'failed'
+      )
+      .map((job) => ({
+        task: job.task,
+        request: job.request,
+        outputDirectory: job.outputDirectory,
+      }));
+
+    if (jobs.length === 0 && !this.queuePaused) {
+      try {
+        if (fs.existsSync(this.queueStatePath)) fs.unlinkSync(this.queueStatePath);
+      } catch (err) {
+        console.error('[downloads] No se pudo limpiar queue-state.json:', err);
+      }
+      return;
+    }
+
+    const tmpPath = `${this.queueStatePath}.tmp`;
+    try {
+      fs.mkdirSync(path.dirname(this.queueStatePath), { recursive: true });
+      fs.writeFileSync(
+        tmpPath,
+        JSON.stringify({ version: 1, paused: this.queuePaused, jobs }),
+        'utf8'
+      );
+      atomicReplaceFile(tmpPath, this.queueStatePath);
+    } catch (err) {
+      console.error('[downloads] No se pudo persistir la cola:', err);
+    }
+  }
+
   public remove(taskId: string): void {
     const job = this.jobs.find((j) => j.task.id === taskId);
     if (job && job.activeProcess?.pid) {
@@ -168,6 +456,7 @@ export class DownloadManager {
   }
 
   public pumpQueue(): void {
+    if (this.queuePaused || this.awaitingRecoveryDecision) return;
     const maxConc = this.settingsStore.get().maxConcurrentDownloads;
     while (this.runningCount < maxConc) {
       // Strictly pick oldest queued job that is NOT already running!
@@ -435,9 +724,10 @@ export class DownloadManager {
         ext: finalExt,
       });
 
-      fs.mkdirSync(settings.downloadDir, { recursive: true });
+      const outputDirectory = job.outputDirectory ?? settings.downloadDir;
+      fs.mkdirSync(outputDirectory, { recursive: true });
       const finalFilePath = this.resolveUniqueFilePath(
-        path.join(settings.downloadDir, targetFileName)
+        path.join(outputDirectory, targetFileName)
       );
 
       fs.copyFileSync(convertedTempPath, finalFilePath);

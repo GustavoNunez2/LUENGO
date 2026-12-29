@@ -39,6 +39,7 @@ export class SettingsStore {
       defaultConversionPreset: 'mp3_320',
       ytDlpChannel: 'stable',
       autoCheckEngineUpdatesOnStartup: true,
+      autoCheckYtDlpUpdatesOnStartup: false,
       autoCheckAppUpdatesOnStartup: true,
       embedLyricsInTags: true,
       saveLrcSidecar: true,
@@ -48,6 +49,8 @@ export class SettingsStore {
       githubRepo: 'LUENGO',
       spotifyClientId: '',
       spotifyClientSecret: '',
+      notifyOnAlbumComplete: true,
+      minimizeToTrayMode: 'never',
       uiPreset: 'pixel',
       uiThemeMode: 'dark',
     };
@@ -75,6 +78,11 @@ export class SettingsStore {
           'retro-os',
           'neumorphism',
         ];
+        const validTrayModes: AppSettings['minimizeToTrayMode'][] = [
+          'never',
+          'when-active',
+          'always',
+        ];
         const merged: AppSettings = {
           ...defaults,
           ...raw,
@@ -82,6 +90,17 @@ export class SettingsStore {
             ? (storedPreset as AppSettings['uiPreset'])
             : legacyPresets[storedPreset] || defaults.uiPreset,
           uiThemeMode: raw.uiThemeMode === 'light' ? 'light' : 'dark',
+          autoCheckYtDlpUpdatesOnStartup:
+            raw.autoCheckYtDlpUpdatesOnStartup === undefined
+              ? defaults.autoCheckYtDlpUpdatesOnStartup
+              : Boolean(raw.autoCheckYtDlpUpdatesOnStartup),
+          notifyOnAlbumComplete:
+            raw.notifyOnAlbumComplete === undefined
+              ? defaults.notifyOnAlbumComplete
+              : Boolean(raw.notifyOnAlbumComplete),
+          minimizeToTrayMode: validTrayModes.includes(raw.minimizeToTrayMode)
+            ? raw.minimizeToTrayMode
+            : defaults.minimizeToTrayMode,
           maxConcurrentDownloads: Math.min(
             5,
             Math.max(1, Number(raw.maxConcurrentDownloads ?? defaults.maxConcurrentDownloads))
@@ -117,6 +136,14 @@ export class SettingsStore {
       5,
       Math.max(1, Math.round(Number(updated.maxConcurrentDownloads) || 3))
     );
+    updated.notifyOnAlbumComplete = Boolean(updated.notifyOnAlbumComplete);
+    if (
+      updated.minimizeToTrayMode !== 'never' &&
+      updated.minimizeToTrayMode !== 'when-active' &&
+      updated.minimizeToTrayMode !== 'always'
+    ) {
+      updated.minimizeToTrayMode = this.getDefaults().minimizeToTrayMode;
+    }
     if (updated.downloadDir) {
       fs.mkdirSync(updated.downloadDir, { recursive: true });
     }

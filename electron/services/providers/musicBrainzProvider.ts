@@ -30,10 +30,14 @@ interface MbRecording {
 export class MusicBrainzProvider {
   public readonly name = 'musicbrainz' as const;
 
-  public async searchRecordings(query: string, limit = 8): Promise<UnifiedTrackResult[]> {
+  public async searchRecordings(
+    query: string,
+    limit = 8,
+    offset = 0
+  ): Promise<UnifiedTrackResult[]> {
     const encoded = encodeURIComponent(query.trim());
     const data = await fetchJson<{ recordings?: MbRecording[] }>(
-      `https://musicbrainz.org/ws/2/recording/?query=${encoded}&fmt=json&limit=${limit}`,
+      `https://musicbrainz.org/ws/2/recording/?query=${encoded}&fmt=json&limit=${limit}&offset=${Math.max(0, offset)}`,
       { timeoutMs: 10000 }
     );
 

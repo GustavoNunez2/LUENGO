@@ -1,5 +1,13 @@
 import https from 'node:https';
-import { TrackMetadata, UnifiedTrackResult } from '../../../shared/types';
+import {
+  SpotifyAlbum,
+  SpotifyAlbumDetail,
+  SpotifyAlbumPage,
+  SpotifyAlbumType,
+  SpotifyArtist,
+  TrackMetadata,
+  UnifiedTrackResult,
+} from '../../../shared/types';
 import { APP_USER_AGENT, fetchJson } from '../httpClient';
 import { SettingsStore } from '../settingsStore';
 
@@ -27,6 +35,31 @@ interface SpotifyApiTrack {
     images?: Array<{ url: string; width?: number; height?: number }>;
     artists?: Array<{ name: string }>;
   };
+}
+
+interface SpotifyApiArtist {
+  id: string;
+  name: string;
+  followers?: { total?: number };
+  genres?: string[];
+  images?: Array<{ url: string; width?: number; height?: number }>;
+  external_urls?: { spotify?: string };
+}
+
+interface SpotifyApiAlbum {
+  id: string;
+  name: string;
+  album_type?: string;
+  release_date?: string;
+  total_tracks?: number;
+  images?: Array<{ url: string; width?: number; height?: number }>;
+  artists?: Array<{ id?: string; name: string }>;
+  external_urls?: { spotify?: string };
+}
+
+interface SpotifyAlbumTracksPage {
+  items?: Array<Omit<SpotifyApiTrack, 'album'> & { album?: SpotifyApiTrack['album'] }>;
+  total?: number;
 }
 
 interface SonglinkResponse {
@@ -75,14 +108,16 @@ export class SpotifyProvider {
    */
   public async searchTracksOfficial(
     query: string,
-    limit = 12
+    limit = 12,
+    offset = 0
   ): Promise<UnifiedTrackResult[]> {
     const token = await this.getAccessToken();
     const encoded = encodeURIComponent(query.trim());
+    const spotifyLimit = Math.min(Math.max(1, Math.floor(limit)), 10);
     const data = await fetchJson<{
       tracks?: { items?: SpotifyApiTrack[] };
     }>(
-      `https://api.spotify.com/v1/search?q=${encoded}&type=track&limit=${limit}`,
+      `https://api.spotify.com/v1/search?q=${encoded}&type=track&limit=${spotifyLimit}&offset=${Math.max(0, Math.floor(offset))}`,
       {
         timeoutMs: 8500,
         headers: {
@@ -93,6 +128,109 @@ export class SpotifyProvider {
 
     const items = data.tracks?.items ?? [];
     return items.map((t) => this.mapSpotifyTrack(t));
+  }
+
+  public async searchArtistsOfficial(query: string): Promise<SpotifyArtist[]> {
+    const token = await this.getAccessToken();
+    const encoded = encodeURIComponent(query.trim());
+    const data = await fetchJson<{ artists?: { items?: SpotifyApiArtist[] } }>(
+      `https://api.spotify.com/v1/search?q=${encoded}&type=artist&limit=10`,
+      {
+        timeoutMs: 8500,
+        headers: { Authorization: `Bearer ${token}` },
+      }
+    );
+
+    return (data.artists?.items ?? []).map((artist) => ({
+      id: artist.id,
+      name: artist.name,
+      followers: artist.followers?.total ?? 0,
+      genres: artist.genres ?? [],
+      imageUrl: [...(artist.images ?? [])].sort(
+        (a, b) => (b.width || 0) - (a.width || 0)
+      )[0]?.url,
+      spotifyUrl:
+        artist.external_urls?.spotify || `https://open.spotify.com/artist/${artist.id}`,
+    }));
+  }
+
+  public async getArtistAlbumsOfficial(
+    artistId: string,
+    offset = 0
+  ): Promise<SpotifyAlbumPage> {
+    const token = await this.getAccessToken();
+    const safeOffset = Math.max(0, Math.floor(offset));
+    const data = await fetchJson<{
+      items?: SpotifyApiAlbum[];
+      next?: string | null;
+      total?: number;
+    }>(
+      `https://api.spotify.com/v1/artists/${encodeURIComponent(artistId)}/albums?include_groups=album%2Csingle%2Ccompilation&limit=10&offset=${safeOffset}`,
+      {
+        timeoutMs: 8500,
+        headers: { Authorization: `Bearer ${token}` },
+      }
+    );
+    const items = data.items ?? [];
+
+    return {
+      items: items.map((album) => this.mapSpotifyAlbum(album)),
+      nextOffset: safeOffset + items.length,
+      hasMore: Boolean(data.next) || safeOffset + items.length < (data.total ?? 0),
+    };
+  }
+
+  public async getAlbumDetailOfficial(albumId: string): Promise<SpotifyAlbumDetail> {
+    const token = await this.getAccessToken();
+    const album = await fetchJson<SpotifyApiAlbum>(
+      `https://api.spotify.com/v1/albums/${encodeURIComponent(albumId)}`,
+      {
+        timeoutMs: 8500,
+        headers: { Authorization: `Bearer ${token}` },
+      }
+    );
+
+    const tracks: UnifiedTrackResult[] = [];
+    let offset = 0;
+    while (true) {
+      const page: SpotifyAlbumTracksPage = await fetchJson<SpotifyAlbumTracksPage>(
+        `https://api.spotify.com/v1/albums/${encodeURIComponent(albumId)}/tracks?limit=10&offset=${offset}`,
+        {
+          timeoutMs: 8500,
+          headers: { Authorization: `Bearer ${token}` },
+        }
+      );
+      const pageItems = page.items ?? [];
+      for (const track of pageItems) {
+        tracks.push(
+          this.mapSpotifyTrack({
+            ...track,
+            album: {
+              id: album.id,
+              name: album.name,
+              release_date: album.release_date,
+              total_tracks: album.total_tracks,
+              images: album.images,
+              artists: album.artists,
+            },
+          })
+        );
+      }
+      offset += pageItems.length;
+      if (
+        pageItems.length === 0 ||
+        (page.total !== undefined && offset >= page.total) ||
+        (page.total === undefined && pageItems.length < 10)
+      ) {
+        break;
+      }
+    }
+
+    return {
+      ...this.mapSpotifyAlbum(album),
+      artistNames: (album.artists ?? []).map((artist) => artist.name).filter(Boolean),
+      tracks,
+    };
   }
 
   public async getTrackByIdOfficial(trackId: string): Promise<UnifiedTrackResult | null> {
@@ -210,6 +348,25 @@ export class SpotifyProvider {
     };
   }
 
+  private mapSpotifyAlbum(album: SpotifyApiAlbum): SpotifyAlbum {
+    const type: SpotifyAlbumType =
+      album.album_type === 'single' || album.album_type === 'compilation'
+        ? album.album_type
+        : 'album';
+    return {
+      id: album.id,
+      name: album.name,
+      type,
+      releaseDate: album.release_date,
+      totalTracks: album.total_tracks ?? 0,
+      imageUrl: [...(album.images ?? [])].sort(
+        (a, b) => (b.width || 0) - (a.width || 0)
+      )[0]?.url,
+      spotifyUrl:
+        album.external_urls?.spotify || `https://open.spotify.com/album/${album.id}`,
+    };
+  }
+
   private async getAccessToken(): Promise<string> {
     const { spotifyClientId, spotifyClientSecret } = this.settingsStore.get();
     const cid = spotifyClientId.trim();
@@ -219,6 +376,9 @@ export class SpotifyProvider {
     }
 
     const cacheKey = `${cid}:${secret}`;
+    if (this.tokenCache && this.tokenCache.cacheKey !== cacheKey) {
+      this.tokenCache = null;
+    }
     if (
       this.tokenCache &&
       this.tokenCache.cacheKey === cacheKey &&
@@ -250,9 +410,7 @@ export class SpotifyProvider {
             res.on('end', () => {
               const text = Buffer.concat(chunks).toString('utf8');
               if ((res.statusCode ?? 0) < 200 || (res.statusCode ?? 0) >= 300) {
-                reject(
-                  new Error(`Spotify Auth HTTP ${res.statusCode}: ${text.slice(0, 160)}`)
-                );
+                reject(new Error(`Spotify Auth HTTP ${res.statusCode}: ${text}`));
                 return;
               }
               try {

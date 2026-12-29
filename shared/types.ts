@@ -100,6 +100,52 @@ export interface SearchResponse {
   resolvedTarget?: TrackMetadata;
   results: UnifiedTrackResult[];
   providerStatus: Record<string, { ok: boolean; count: number; latencyMs: number; error?: string }>;
+  nextOffset?: number;
+  hasMoreResults?: boolean;
+}
+
+export interface SpotifyArtist {
+  id: string;
+  name: string;
+  followers: number;
+  genres: string[];
+  imageUrl?: string;
+  spotifyUrl: string;
+}
+
+export type SpotifyAlbumType = 'album' | 'single' | 'compilation';
+
+export interface SpotifyAlbum {
+  id: string;
+  name: string;
+  type: SpotifyAlbumType;
+  releaseDate?: string;
+  totalTracks: number;
+  imageUrl?: string;
+  spotifyUrl: string;
+}
+
+export interface SpotifyAlbumPage {
+  items: SpotifyAlbum[];
+  nextOffset: number;
+  hasMore: boolean;
+}
+
+export interface SpotifyAlbumDetail extends SpotifyAlbum {
+  artistNames: string[];
+  tracks: UnifiedTrackResult[];
+}
+
+export interface AlbumDownloadContext {
+  batchId: string;
+  albumName: string;
+  artist: string;
+  totalTracks: number;
+}
+
+export interface QueueRecoveryStatus {
+  pendingCount: number;
+  paused: boolean;
 }
 
 export interface NativeStreamFormat {
@@ -162,6 +208,8 @@ export type DownloadStage =
 export interface DownloadRequest {
   track: UnifiedTrackResult;
   selectedSourceUrl?: string; // Override stream candidate URL if user picked a specific candidate
+  outputSubdir?: string;
+  albumContext?: AlbumDownloadContext;
   format: ExportFormatSelection;
   customMetadata?: Partial<TrackMetadata>;
   lyricsOverride?: LyricsResult;
@@ -185,6 +233,12 @@ export interface DownloadTask {
   sourcePlatform: SourcePlatform;
   format: ExportFormatSelection;
   metadata: TrackMetadata;
+  targetFolder?: string;
+  outputSubdir?: string;
+  albumContext?: AlbumDownloadContext;
+  embedLyrics?: boolean;
+  saveLrcSidecar?: boolean;
+  runLocalDsp?: boolean;
   dsp?: DspAnalysisResult;
   lyrics?: LyricsResult;
   outputFilePath?: string;
@@ -217,6 +271,7 @@ export type UiPresetId =
   | 'neumorphism';
 
 export type UiThemeMode = 'dark' | 'light';
+export type MinimizeToTrayMode = 'never' | 'when-active' | 'always';
 
 export interface AppSettings {
   downloadDir: string;
@@ -225,6 +280,7 @@ export interface AppSettings {
   defaultConversionPreset: ConversionPresetId;
   ytDlpChannel: YtDlpChannel;
   autoCheckEngineUpdatesOnStartup: boolean;
+  autoCheckYtDlpUpdatesOnStartup: boolean;
   autoCheckAppUpdatesOnStartup: boolean;
   embedLyricsInTags: boolean;
   saveLrcSidecar: boolean;
@@ -234,6 +290,8 @@ export interface AppSettings {
   githubRepo: string;
   spotifyClientId: string;
   spotifyClientSecret: string;
+  notifyOnAlbumComplete: boolean;
+  minimizeToTrayMode: MinimizeToTrayMode;
   uiPreset: UiPresetId;
   uiThemeMode: UiThemeMode;
 }
@@ -295,7 +353,11 @@ export interface RetagRequest {
 
 export interface LuengoIpcApi {
   // Search & Resolution
-  searchUnified: (query: string, mode?: SearchMode) => Promise<SearchResponse>;
+  searchUnified: (query: string, mode?: SearchMode, offset?: number) => Promise<SearchResponse>;
+  searchSpotifyArtists: (query: string) => Promise<SpotifyArtist[]>;
+  getSpotifyArtistAlbums: (artistId: string, offset?: number) => Promise<SpotifyAlbumPage>;
+  getSpotifyAlbumDetail: (albumId: string) => Promise<SpotifyAlbumDetail>;
+  getAudioWaveform: (filePath: string, bars?: number) => Promise<number[]>;
   resolveSmartCandidates: (track: UnifiedTrackResult) => Promise<StreamSourceCandidate[]>;
   inspectFormats: (sourceUrl: string) => Promise<InspectedMediaFormats>;
   enrichMetadata: (partial: TrackMetadata) => Promise<TrackMetadata>;
@@ -306,8 +368,13 @@ export interface LuengoIpcApi {
   getDownloads: () => Promise<DownloadTask[]>;
   cancelDownload: (taskId: string) => Promise<void>;
   retryDownload: (taskId: string) => Promise<void>;
+  retryDownloadWithSource: (taskId: string, sourceUrl: string) => Promise<void>;
   removeDownload: (taskId: string) => Promise<void>;
   clearCompletedDownloads: () => Promise<void>;
+  getQueueRecoveryStatus: () => Promise<QueueRecoveryStatus>;
+  resumePersistedQueue: () => Promise<void>;
+  discardPersistedQueue: () => Promise<void>;
+  toggleQueuePaused: () => Promise<boolean>;
 
   // Local DSP & Library
   getLibrary: () => Promise<LibraryItem[]>;
@@ -326,6 +393,8 @@ export interface LuengoIpcApi {
   getBinaryStatus: () => Promise<BinarySuiteStatus>;
   checkEngineUpdates: () => Promise<BinarySuiteStatus>;
   installOrUpdateEngines: (force?: boolean) => Promise<BinarySuiteStatus>;
+  checkYtDlpUpdate: () => Promise<BinarySuiteStatus>;
+  updateYtDlp: () => Promise<BinarySuiteStatus>;
 
   // App Auto-Updater (electron-updater)
   getAppUpdateState: () => Promise<AppUpdateState>;

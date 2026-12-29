@@ -1,22 +1,32 @@
-import React from 'react';
+import React, { useState } from 'react';
 import {
   AlertCircle,
   CheckCircle2,
+  ExternalLink,
   FolderOpen,
   Loader2,
+  Music2,
   RotateCcw,
+  Sparkles,
   Trash2,
+  X,
   XCircle,
 } from 'lucide-react';
 import { getCamelotColor } from '@shared/camelot';
-import { DownloadStage, DownloadTask } from '@shared/types';
-import { PLATFORM_LABELS } from '../constants/formats';
+import {
+  DownloadStage,
+  DownloadTask,
+  StreamSourceCandidate,
+  UnifiedTrackResult,
+} from '@shared/types';
+import { formatDuration, PLATFORM_LABELS } from '../constants/formats';
 
 interface DownloadsViewProps {
   tasks: DownloadTask[];
   maxConcurrent: number;
   onCancel: (id: string) => void;
   onRetry: (id: string) => void;
+  onRetryWithSource: (id: string, sourceUrl: string) => Promise<void>;
   onRemove: (id: string) => void;
   onClearCompleted: () => void;
   onOpenFolder: (filePath: string) => void;
@@ -42,10 +52,67 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
   maxConcurrent,
   onCancel,
   onRetry,
+  onRetryWithSource,
   onRemove,
   onClearCompleted,
   onOpenFolder,
 }) => {
+  const [retryTask, setRetryTask] = useState<DownloadTask | null>(null);
+  const [retryCandidates, setRetryCandidates] = useState<StreamSourceCandidate[]>([]);
+  const [retryLoading, setRetryLoading] = useState(false);
+  const [retryError, setRetryError] = useState<string | null>(null);
+
+  const openRetrySources = async (task: DownloadTask) => {
+    setRetryTask(task);
+    setRetryCandidates([]);
+    setRetryError(null);
+    setRetryLoading(true);
+    const track: UnifiedTrackResult = {
+      id: `retry-${task.id}`,
+      kind: 'catalog',
+      originPlatform: task.sourcePlatform,
+      metadata: task.metadata,
+      providerBadges: [task.sourcePlatform],
+    };
+
+    try {
+      const candidates = await window.luengoApi.resolveSmartCandidates(track);
+      const failedUrl = getSourceKey(task.sourceUrl);
+      const seen = new Set<string>();
+      const alternatives = candidates
+        .filter((candidate) => {
+          const key = getSourceKey(candidate.webpageUrl || candidate.url);
+          if (!key || key === failedUrl || seen.has(key)) return false;
+          seen.add(key);
+          return true;
+        })
+        .sort((a, b) => b.matchScore - a.matchScore)
+        .slice(0, 3);
+      setRetryCandidates(alternatives);
+      if (alternatives.length === 0) {
+        setRetryError('No se encontraron fuentes alternativas para esta pista.');
+      }
+    } catch (error) {
+      setRetryError(
+        error instanceof Error ? error.message : 'No se pudieron consultar las fuentes alternativas.'
+      );
+    } finally {
+      setRetryLoading(false);
+    }
+  };
+
+  const chooseRetrySource = async (candidate: StreamSourceCandidate) => {
+    if (!retryTask) return;
+    try {
+      await onRetryWithSource(retryTask.id, candidate.webpageUrl || candidate.url);
+      setRetryTask(null);
+    } catch (error) {
+      setRetryError(
+        error instanceof Error ? error.message : 'No se pudo reencolar la descarga.'
+      );
+    }
+  };
+
   const activeCount = tasks.filter(
     (t) =>
       t.stage !== 'completed' &&
@@ -187,13 +254,24 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
                     )}
 
                     {(task.stage === 'failed' || task.stage === 'cancelled') && (
-                      <button
-                        onClick={() => onRetry(task.id)}
-                        className="px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 text-xs font-medium flex items-center gap-1.5 transition"
-                      >
-                        <RotateCcw className="w-3.5 h-3.5" />
-                        Reintentar
-                      </button>
+                      <div className="flex items-center gap-2">
+                        {task.stage === 'failed' && (
+                          <button
+                            onClick={() => void openRetrySources(task)}
+                            className="px-3 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 text-cyan-300 border border-cyan-500/30 text-xs font-medium flex items-center gap-1.5 transition"
+                          >
+                            <Sparkles className="w-3.5 h-3.5" />
+                            Reintentar con otra fuente
+                          </button>
+                        )}
+                        <button
+                          onClick={() => onRetry(task.id)}
+                          className="px-3 py-1.5 rounded-lg bg-studio-800 hover:bg-studio-700 text-slate-200 border border-studio-700 text-xs font-medium flex items-center gap-1.5 transition"
+                        >
+                          <RotateCcw className="w-3.5 h-3.5" />
+                          Reintentar
+                        </button>
+                      </div>
                     )}
 
                     {isWorking ? (
@@ -260,6 +338,90 @@ export const DownloadsView: React.FC<DownloadsViewProps> = ({
           })}
         </div>
       )}
+
+      {retryTask && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="retry-sources-title"
+            className="w-full max-w-2xl bg-studio-900 border border-studio-700 rounded-2xl shadow-2xl overflow-hidden"
+          >
+            <div className="flex items-center justify-between p-5 border-b border-studio-800">
+              <div>
+                <h2 id="retry-sources-title" className="font-bold text-white">
+                  Reintentar con otra fuente
+                </h2>
+                <p className="text-xs text-slate-400 mt-1">
+                  {retryTask.metadata.artist} — {retryTask.metadata.title}
+                </p>
+              </div>
+              <button
+                onClick={() => setRetryTask(null)}
+                className="p-2 rounded-lg text-slate-400 hover:text-white hover:bg-studio-800"
+                aria-label="Cerrar"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-3 max-h-[65vh] overflow-y-auto">
+              {retryLoading && (
+                <div className="flex items-center justify-center gap-2 py-10 text-sm text-slate-300">
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                  Buscando las mejores alternativas...
+                </div>
+              )}
+              {!retryLoading && retryCandidates.map((candidate) => (
+                <button
+                  key={candidate.id}
+                  onClick={() => void chooseRetrySource(candidate)}
+                  className="w-full text-left flex items-center gap-3 p-3 rounded-xl bg-studio-850 border border-studio-700 hover:border-cyan-500/50 transition"
+                >
+                  {candidate.thumbnailUrl ? (
+                    <img
+                      src={candidate.thumbnailUrl}
+                      alt=""
+                      className="w-14 h-14 rounded-lg object-cover flex-shrink-0"
+                    />
+                  ) : (
+                    <div className="w-14 h-14 rounded-lg bg-studio-800 flex items-center justify-center flex-shrink-0">
+                      <Music2 className="w-5 h-5 text-slate-400" />
+                    </div>
+                  )}
+                  <div className="min-w-0 flex-1">
+                    <p className="text-sm font-semibold text-white truncate">{candidate.title}</p>
+                    <p className="text-xs text-slate-400 truncate">{candidate.uploader}</p>
+                    <p className="text-[11px] text-slate-500 mt-1">
+                      {PLATFORM_LABELS[candidate.platform]?.label || candidate.platform}
+                      {' · '}{formatDuration(candidate.durationSec)}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1 text-xs font-mono text-cyan-300">
+                    <Sparkles className="w-3.5 h-3.5" />
+                    {Math.round(candidate.matchScore)}%
+                  </div>
+                  <ExternalLink className="w-4 h-4 text-slate-500 flex-shrink-0" />
+                </button>
+              ))}
+              {retryError && (
+                <p className="text-sm text-rose-300 bg-rose-950/30 border border-rose-500/30 rounded-lg px-3 py-2">
+                  {retryError}
+                </p>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
+
+function getSourceKey(sourceUrl: string): string {
+  try {
+    const parsed = new URL(sourceUrl);
+    return `${parsed.hostname.replace(/^www\./, '')}${parsed.pathname.replace(/\/+$/, '')}`;
+  } catch {
+    return '';
+  }
+}

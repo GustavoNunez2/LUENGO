@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import {
   AppSettings,
+  AlbumDownloadContext,
   SearchMode,
   SearchResponse,
   SourcePlatform,
@@ -25,16 +26,22 @@ import {
   PLATFORM_LABELS,
 } from '../constants/formats';
 import { ActivePlayerTrack } from './MiniPlayer';
+import { ArtistDiscographyView } from './ArtistDiscographyView';
 
 interface SearchViewProps {
   settings: AppSettings;
   searchState: SearchResponse | null;
   searching: boolean;
   searchError: string | null;
-  onExecuteSearch: (query: string, mode: SearchMode) => void;
+  onExecuteSearch: (query: string, mode: SearchMode, offset?: number) => void;
   onPlayPreview: (playerTrack: ActivePlayerTrack) => void;
   onOpenInspector: (track: UnifiedTrackResult) => void;
   onQuickDownload: (track: UnifiedTrackResult) => void;
+  onQuickDownloadAlbum: (
+    tracks: UnifiedTrackResult[],
+    outputSubdir: string,
+    albumContext: Omit<AlbumDownloadContext, 'batchId'>
+  ) => Promise<void>;
   onOpenSettings?: () => void;
 }
 
@@ -74,10 +81,15 @@ export const SearchView: React.FC<SearchViewProps> = ({
   onPlayPreview,
   onOpenInspector,
   onQuickDownload,
+  onQuickDownloadAlbum,
   onOpenSettings,
 }) => {
   const [query, setQuery] = useState(searchState?.query || '');
   const [mode, setMode] = useState<SearchMode>('unified');
+  const [viewMode, setViewMode] = useState<SearchMode | 'discography'>('unified');
+  const [sortBy, setSortBy] = useState<
+    'relevance' | 'album' | 'title' | 'artist' | 'year'
+  >('relevance');
   const [platformFilter, setPlatformFilter] = useState<'all' | SourcePlatform>('all');
   const [loadingPreviewId, setLoadingPreviewId] = useState<string | null>(null);
 
@@ -107,11 +119,32 @@ export const SearchView: React.FC<SearchViewProps> = ({
 
   const filteredResults = useMemo(() => {
     if (!searchState) return [];
-    if (platformFilter === 'all') return searchState.results;
-    return searchState.results.filter((r) =>
-      r.providerBadges.includes(platformFilter)
-    );
-  }, [searchState, platformFilter]);
+    const filtered =
+      platformFilter === 'all'
+        ? searchState.results
+        : searchState.results.filter((r) =>
+            r.providerBadges.includes(platformFilter)
+          );
+    if (sortBy === 'relevance') return filtered;
+    return [...filtered].sort((a, b) => {
+      if (sortBy === 'year') {
+        const yearA = Number(a.metadata.year) || 0;
+        const yearB = Number(b.metadata.year) || 0;
+        return yearB - yearA;
+      }
+      const field =
+        sortBy === 'album'
+          ? 'album'
+          : sortBy === 'title'
+            ? 'title'
+            : 'artist';
+      return (a.metadata[field] || '').localeCompare(
+        b.metadata[field] || '',
+        'es',
+        { sensitivity: 'base' }
+      );
+    });
+  }, [searchState, platformFilter, sortBy]);
 
   const hasSpotifyCredentials = Boolean(
     settings.spotifyClientId?.trim() && settings.spotifyClientSecret?.trim()
@@ -120,7 +153,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!query.trim()) return;
-    onExecuteSearch(query.trim(), mode);
+    if (viewMode !== 'discography') onExecuteSearch(query.trim(), mode);
   };
 
   const handlePreviewClick = async (item: UnifiedTrackResult) => {
@@ -176,7 +209,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
               Buscá cualquier canción, artista, remix o pegá un enlace directo de Spotify, Apple Music, Deezer, YouTube, YT Music, SoundCloud, Bandcamp o Mixcloud.
             </p>
           </div>
-          {detectedBadge && (
+          {viewMode !== 'discography' && detectedBadge && (
             <span className="px-3 py-1 rounded-full text-xs font-mono font-semibold bg-emerald-500/15 text-emerald-300 border border-emerald-500/30 flex items-center gap-1.5">
               <Link2 className="w-3.5 h-3.5" />
               {detectedBadge}
@@ -184,6 +217,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
           )}
         </div>
 
+        {viewMode !== 'discography' && (
         <form onSubmit={handleSubmit} className="flex flex-col md:flex-row gap-3">
           <div className="relative flex-1">
             <Search className="w-4 h-4 text-slate-400 absolute left-4 top-1/2 -translate-y-1/2" />
@@ -213,6 +247,7 @@ export const SearchView: React.FC<SearchViewProps> = ({
             )}
           </button>
         </form>
+        )}
 
         {/* Mode Switcher & Provider Health */}
         <div className="flex flex-wrap items-center justify-between gap-3 mt-4 pt-3 border-t border-studio-800">
@@ -228,7 +263,10 @@ export const SearchView: React.FC<SearchViewProps> = ({
               <button
                 key={opt.id}
                 type="button"
-                onClick={() => setMode(opt.id)}
+                onClick={() => {
+                  setMode(opt.id);
+                  setViewMode(opt.id);
+                }}
                 className={`px-3 py-1 rounded-lg text-xs font-medium transition ${
                   mode === opt.id
                     ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
@@ -238,6 +276,18 @@ export const SearchView: React.FC<SearchViewProps> = ({
                 {opt.label}
               </button>
             ))}
+            <button
+              type="button"
+              aria-pressed={viewMode === 'discography'}
+              onClick={() => setViewMode('discography')}
+              className={`px-3 py-1 rounded-lg text-xs font-medium transition ${
+                viewMode === 'discography'
+                  ? 'bg-cyan-500/20 text-cyan-300 border border-cyan-500/40'
+                  : 'bg-studio-800 text-slate-400 hover:text-slate-200 border border-transparent'
+              }`}
+            >
+              Discografía de artista
+            </button>
           </div>
 
           {searchState && Object.keys(searchState.providerStatus).length > 0 && (
@@ -260,9 +310,19 @@ export const SearchView: React.FC<SearchViewProps> = ({
         </div>
       </div>
 
+      {viewMode === 'discography' ? (
+        <ArtistDiscographyView
+          settings={settings}
+          onQuickDownload={onQuickDownload}
+          onQuickDownloadAlbum={onQuickDownloadAlbum}
+          onOpenSettings={onOpenSettings}
+        />
+      ) : (
+      <>
       {/* Platform Filter Tabs */}
       {searchState && searchState.results.length > 0 && (
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
           {FILTER_PLATFORMS.map((fp) => {
             const count = platformCounts[fp.id] || 0;
             const isActive = platformFilter === fp.id;
@@ -285,6 +345,30 @@ export const SearchView: React.FC<SearchViewProps> = ({
               </button>
             );
           })}
+          </div>
+          <label className="flex items-center gap-2 text-xs text-slate-400">
+            Ordenar por
+            <select
+              value={sortBy}
+              onChange={(event) =>
+                setSortBy(
+                  event.target.value as
+                    | 'relevance'
+                    | 'album'
+                    | 'title'
+                    | 'artist'
+                    | 'year'
+                )
+              }
+              className="bg-studio-900 border border-studio-800 rounded-lg px-2.5 py-1.5 text-slate-200"
+            >
+              <option value="relevance">Relevancia</option>
+              <option value="album">Álbum (A–Z)</option>
+              <option value="title">Título (A–Z)</option>
+              <option value="artist">Artista (A–Z)</option>
+              <option value="year">Año</option>
+            </select>
+          </label>
         </div>
       )}
 
@@ -520,6 +604,26 @@ export const SearchView: React.FC<SearchViewProps> = ({
             </div>
           </div>
         )
+      )}
+      {searchState?.hasMoreResults && !searchState.isSmartMatchUrl && (
+        <div className="text-center">
+          <button
+            type="button"
+            disabled={searching}
+            onClick={() =>
+              onExecuteSearch(
+                searchState.query,
+                mode,
+                searchState.nextOffset ?? 10
+              )
+            }
+            className="px-5 py-2.5 rounded-xl bg-studio-800 border border-studio-700 text-sm font-semibold text-slate-200 disabled:opacity-50"
+          >
+            {searching ? 'Cargando...' : 'Cargar más resultados'}
+          </button>
+        </div>
+      )}
+      </>
       )}
     </div>
   );

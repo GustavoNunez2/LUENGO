@@ -170,14 +170,16 @@ console.log('   OK -> build/icon.ico válido con 4 resoluciones embebidas');
 
 console.log('6) Verificando mutex de concurrencia en DownloadManager.pumpQueue() (anti-race condition)...');
 const { DownloadManager } = require('../dist-electron/electron/services/downloadManager.js');
-const mockSettings = { get: () => ({ maxConcurrentDownloads: 3 }) };
+const mockSettings = {
+  get: () => ({ maxConcurrentDownloads: 3, downloadDir: os.tmpdir() }),
+};
 const dm = new DownloadManager(mockSettings, {}, {}, {}, {}, {}, {});
 let executeCalls = 0;
 dm.executeJob = async () => {
   executeCalls++;
   await new Promise((r) => setTimeout(r, 60));
 };
-dm.enqueue({
+const singleQueueTask = dm.enqueue({
   track: {
     id: 'deezer:123',
     kind: 'catalog',
@@ -189,5 +191,138 @@ dm.enqueue({
 });
 assert.equal(executeCalls, 1, `Un único job en cola debe disparar executeJob exactamente 1 vez (recibido: ${executeCalls})`);
 console.log('   OK -> pumpQueue() disparó exactamente 1 worker para 1 tarea con concurrencia=3');
+
+console.log('7) Verificando carpeta de destino aislada para álbumes...');
+const albumOutputRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'luengo-album-output-'));
+const albumDm = new DownloadManager(
+  { get: () => ({ maxConcurrentDownloads: 1, downloadDir: albumOutputRoot }) },
+  {},
+  {},
+  {},
+  {},
+  {},
+  {}
+);
+albumDm.executeJob = async () => {};
+const albumRequest = {
+  track: {
+    id: 'spotify:album-track-1',
+    kind: 'catalog',
+    originPlatform: 'spotify',
+    metadata: { title: 'Track One', artist: 'Artist Name' },
+    providerBadges: ['spotify'],
+  },
+  outputSubdir: 'Album: Name.  - Artist/Name  .',
+  format: { mode: 'convert', presetId: 'flac_lossless', targetExt: 'flac', label: 'FLAC Lossless' },
+};
+const albumTaskOne = albumDm.enqueue(albumRequest);
+const sanitizedAlbumDir = path.join(albumOutputRoot, 'Album_ Name. - Artist_Name');
+assert.ok(fs.existsSync(sanitizedAlbumDir), 'La carpeta sanitizada del álbum debe crearse al encolar');
+const albumTaskTwo = albumDm.enqueue({
+  ...albumRequest,
+  track: { ...albumRequest.track, id: 'spotify:album-track-2' },
+});
+assert.equal(fs.readdirSync(albumOutputRoot).length, 1, 'Las canciones del álbum deben compartir subcarpeta');
+const individualTask = albumDm.enqueue({
+  ...albumRequest,
+  outputSubdir: undefined,
+  track: { ...albumRequest.track, id: 'spotify:individual-track' },
+});
+assert.equal(fs.readdirSync(albumOutputRoot).length, 1, 'Una descarga individual no debe crear subcarpeta');
+dm.remove(singleQueueTask.id);
+dm.flushQueueState();
+for (const task of [albumTaskOne, albumTaskTwo, individualTask]) {
+  albumDm.remove(task.id);
+}
+albumDm.flushQueueState();
+fs.rmSync(albumOutputRoot, { recursive: true, force: true });
+console.log('   OK -> Nombre Windows sanitizado, destino compartido por álbum e individual sin subcarpeta');
+
+console.log('8) Verificando recuperación de cola y reintento con destino de álbum...');
+const retryOutputRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'luengo-retry-output-'));
+const retryDm = new DownloadManager(
+  { get: () => ({ maxConcurrentDownloads: 1, downloadDir: retryOutputRoot }) },
+  {},
+  {},
+  {},
+  {},
+  {},
+  {}
+);
+retryDm.executeJob = async (job) => {
+  job.task.stage = 'failed';
+  job.task.error = 'Fallo simulado';
+};
+const retryTask = retryDm.enqueue({
+  track: {
+    id: 'spotify:retry-track',
+    kind: 'catalog',
+    originPlatform: 'spotify',
+    metadata: { title: 'Retry Track', artist: 'Retry Artist' },
+    providerBadges: ['spotify'],
+  },
+  outputSubdir: 'Retry Album - Retry Artist',
+  albumContext: {
+    batchId: 'retry-album-batch',
+    albumName: 'Retry Album',
+    artist: 'Retry Artist',
+    totalTracks: 1,
+  },
+  format: { mode: 'convert', presetId: 'mp3_320', targetExt: 'mp3', label: 'MP3 320' },
+});
+await new Promise((resolve) => setTimeout(resolve, 0));
+retryDm.setQueuePaused(true);
+retryDm.retryWithSource(retryTask.id, 'https://www.youtube.com/watch?v=chosen-source');
+const retriedTask = retryDm.getTasks().find((task) => task.id === retryTask.id);
+assert.equal(retriedTask?.sourceUrl, 'https://www.youtube.com/watch?v=chosen-source');
+assert.equal(retriedTask?.targetFolder, path.join(retryOutputRoot, 'Retry Album - Retry Artist'));
+assert.equal(retriedTask?.albumContext?.batchId, 'retry-album-batch');
+retryDm.remove(retryTask.id);
+retryDm.setQueuePaused(false);
+retryDm.flushQueueState();
+
+const recoveryDm = new DownloadManager(
+  { get: () => ({ maxConcurrentDownloads: 1, downloadDir: retryOutputRoot }) },
+  {},
+  {},
+  {},
+  {},
+  {},
+  {}
+);
+recoveryDm.setQueuePaused(true);
+const persistedTask = recoveryDm.enqueue({
+  track: {
+    id: 'spotify:recovery-track',
+    kind: 'catalog',
+    originPlatform: 'spotify',
+    metadata: { title: 'Recovery Track', artist: 'Recovery Artist' },
+    providerBadges: ['spotify'],
+  },
+  outputSubdir: 'Recovery Album - Recovery Artist',
+  format: { mode: 'convert', presetId: 'mp3_320', targetExt: 'mp3', label: 'MP3 320' },
+});
+recoveryDm.flushQueueState();
+const restoredDm = new DownloadManager(
+  { get: () => ({ maxConcurrentDownloads: 1, downloadDir: retryOutputRoot }) },
+  {},
+  {},
+  {},
+  {},
+  {},
+  {}
+);
+assert.equal(restoredDm.getQueueRecoveryStatus().pendingCount, 1);
+assert.equal(
+  restoredDm.getTasks()[0].targetFolder,
+  path.join(retryOutputRoot, 'Recovery Album - Recovery Artist')
+);
+restoredDm.discardPersistedQueue();
+restoredDm.flushQueueState();
+recoveryDm.remove(persistedTask.id);
+recoveryDm.setQueuePaused(false);
+recoveryDm.flushQueueState();
+fs.rmSync(retryOutputRoot, { recursive: true, force: true });
+console.log('   OK -> Reintento conserva fuente/álbum/destino y la cola recupera trabajos interrumpidos');
 
 console.log('\n✅ TODAS LAS PRUEBAS CORE PASARON EXITOSAMENTE.');

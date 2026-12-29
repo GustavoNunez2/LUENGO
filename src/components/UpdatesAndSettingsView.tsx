@@ -1,5 +1,6 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
+  Bell,
   CheckCircle2,
   Cpu,
   Download,
@@ -18,6 +19,7 @@ import {
   AppUpdateState,
   BinarySuiteStatus,
   ConversionPresetId,
+  MinimizeToTrayMode,
   YtDlpChannel,
 } from '@shared/types';
 import { FFMPEG_CONVERSION_PRESETS } from '../constants/formats';
@@ -30,6 +32,8 @@ interface UpdatesAndSettingsViewProps {
   onUpdateSettings: (patch: Partial<AppSettings>) => Promise<void>;
   onPickDirectory: () => Promise<void>;
   onCheckEngineUpdates: () => Promise<void>;
+  onCheckYtDlpUpdate: () => Promise<void>;
+  onUpdateYtDlp: () => Promise<BinarySuiteStatus>;
   onInstallOrUpdateEngines: (force?: boolean) => Promise<void>;
   onCheckAppUpdates: () => Promise<void>;
   onDownloadAppUpdate: () => Promise<void>;
@@ -57,11 +61,45 @@ export const UpdatesAndSettingsView: React.FC<UpdatesAndSettingsViewProps> = ({
   onUpdateSettings,
   onPickDirectory,
   onCheckEngineUpdates,
+  onCheckYtDlpUpdate,
+  onUpdateYtDlp,
   onInstallOrUpdateEngines,
   onCheckAppUpdates,
   onDownloadAppUpdate,
   onQuitAndInstallAppUpdate,
 }) => {
+  const [checkingYtDlp, setCheckingYtDlp] = useState(false);
+  const [updatingYtDlp, setUpdatingYtDlp] = useState(false);
+  const [ytDlpActionError, setYtDlpActionError] = useState<string | null>(null);
+
+  const checkYtDlp = async () => {
+    setCheckingYtDlp(true);
+    setYtDlpActionError(null);
+    try {
+      await onCheckYtDlpUpdate();
+    } catch (error) {
+      setYtDlpActionError(
+        error instanceof Error ? error.message : 'No se pudo consultar la versión de yt-dlp.'
+      );
+    } finally {
+      setCheckingYtDlp(false);
+    }
+  };
+
+  const updateYtDlp = async () => {
+    setUpdatingYtDlp(true);
+    setYtDlpActionError(null);
+    try {
+      await onUpdateYtDlp();
+    } catch (error) {
+      setYtDlpActionError(
+        error instanceof Error ? error.message : 'No se pudo actualizar yt-dlp.'
+      );
+    } finally {
+      setUpdatingYtDlp(false);
+    }
+  };
+
   const previewFilename = useMemo(() => {
     const ext =
       settings.defaultConversionPreset === 'native_best'
@@ -122,6 +160,100 @@ export const UpdatesAndSettingsView: React.FC<UpdatesAndSettingsViewProps> = ({
               </p>
             </div>
           </div>
+        </div>
+
+        <div className="bg-studio-900 border border-studio-800 rounded-2xl p-6 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-4">
+            <div>
+              <h2 className="text-base font-bold text-white">Actualizador de yt-dlp</h2>
+              <p className="text-xs text-slate-400 mt-1">
+                Descarga únicamente el ejecutable oficial del canal seleccionado, lo valida y lo reemplaza cuando no hay descargas activas.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                onClick={() => void checkYtDlp()}
+                disabled={Boolean(binaryStatus?.busy) || checkingYtDlp || updatingYtDlp}
+                className="px-3.5 py-2 rounded-xl bg-studio-800 hover:bg-studio-700 text-slate-200 border border-studio-700 text-xs font-medium flex items-center gap-1.5 disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${checkingYtDlp ? 'animate-spin' : ''}`} />
+                Verificar versión
+              </button>
+              <button
+                onClick={() => void updateYtDlp()}
+                disabled={Boolean(binaryStatus?.busy) || checkingYtDlp || updatingYtDlp}
+                className="px-4 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-bold flex items-center gap-1.5 disabled:opacity-50"
+              >
+                {updatingYtDlp ? (
+                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                ) : (
+                  <Download className="w-3.5 h-3.5" />
+                )}
+                Actualizar yt-dlp
+              </button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+            <div className="bg-studio-850 border border-studio-700 rounded-xl p-3">
+              <span className="text-slate-400">Instalada</span>
+              <p className="font-mono text-cyan-300 mt-1">
+                {binaryStatus?.ytDlp.version || 'No instalada'}
+              </p>
+            </div>
+            <div className="bg-studio-850 border border-studio-700 rounded-xl p-3">
+              <span className="text-slate-400">Última versión oficial</span>
+              <p className="font-mono text-emerald-300 mt-1">
+                {binaryStatus?.ytDlp.latestVersion || 'Sin verificar'}
+              </p>
+            </div>
+            <div className="bg-studio-850 border border-studio-700 rounded-xl p-3">
+              <span className="text-slate-400">Canal</span>
+              <p className="font-mono text-slate-200 mt-1">
+                {settings.ytDlpChannel}
+              </p>
+            </div>
+          </div>
+
+          {binaryStatus?.busy && binaryStatus.currentAction?.toLowerCase().includes('yt-dlp') && (
+            <div className="space-y-2">
+              <div className="flex justify-between text-xs text-slate-300">
+                <span>{binaryStatus.currentAction}</span>
+                <span className="font-mono">{binaryStatus.progressPercent ?? 0}%</span>
+              </div>
+              <div className="w-full bg-studio-950 h-2 rounded-full overflow-hidden">
+                <div
+                  className="h-full transition-all"
+                  style={{
+                    width: `${binaryStatus.progressPercent ?? 0}%`,
+                    backgroundColor: 'var(--theme-accent)',
+                  }}
+                />
+              </div>
+            </div>
+          )}
+
+          {binaryStatus?.ytDlp.updateAvailable && (
+            <p className="text-xs text-amber-300">Hay una versión nueva disponible.</p>
+          )}
+          <label className="flex items-center gap-2 text-xs text-slate-300 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={settings.autoCheckYtDlpUpdatesOnStartup}
+              onChange={(event) =>
+                onUpdateSettings({
+                  autoCheckYtDlpUpdatesOnStartup: event.target.checked,
+                })
+              }
+              style={{ accentColor: 'var(--theme-accent)' }}
+            />
+            Verificar nuevas versiones de yt-dlp silenciosamente al iniciar
+          </label>
+          {ytDlpActionError && (
+            <p className="text-xs text-rose-300 bg-rose-950/30 border border-rose-500/30 rounded-lg px-3 py-2">
+              {ytDlpActionError}
+            </p>
+          )}
         </div>
 
         {/* Card 1: Managed Sidecar Multimedia Engines (yt-dlp + FFmpeg) */}
@@ -469,6 +601,69 @@ export const UpdatesAndSettingsView: React.FC<UpdatesAndSettingsViewProps> = ({
               </option>
             ))}
           </select>
+        </div>
+
+        <div className="bg-studio-850 border border-studio-700 rounded-xl p-4 space-y-4">
+          <div className="flex items-start gap-3">
+            <Bell className="w-4 h-4 text-slate-300 mt-0.5" />
+            <div className="space-y-3 flex-1">
+              <label className="flex items-center gap-3 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={settings.notifyOnAlbumComplete}
+                  onChange={(event) =>
+                    onUpdateSettings({ notifyOnAlbumComplete: event.target.checked })
+                  }
+                  style={{ accentColor: 'var(--theme-accent)' }}
+                />
+                <span>
+                  <span className="text-xs font-semibold text-white block">
+                    Notificaciones de Windows al completar álbumes
+                  </span>
+                  <span className="text-[11px] text-slate-400">
+                    Activado por defecto; aparece cuando terminan todos los temas encolados de un álbum.
+                  </span>
+                </span>
+              </label>
+
+              <label className="flex items-center gap-3 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={settings.minimizeToTrayMode !== 'never'}
+                  onChange={(event) =>
+                    onUpdateSettings({
+                      minimizeToTrayMode: event.target.checked ? 'when-active' : 'never',
+                    })
+                  }
+                  style={{ accentColor: 'var(--theme-accent)' }}
+                />
+                <span>
+                  <span className="text-xs font-semibold text-white block">
+                    Minimizar a la bandeja del sistema al cerrar
+                  </span>
+                  <span className="text-[11px] text-slate-400">
+                    Desactivado por defecto. Podés minimizar siempre o solo si quedan descargas activas.
+                  </span>
+                </span>
+              </label>
+              <div className="flex flex-wrap items-center gap-3 pl-7">
+                <span className="text-[11px] text-slate-400">Comportamiento</span>
+                <select
+                  value={settings.minimizeToTrayMode === 'always' ? 'always' : 'when-active'}
+                  disabled={settings.minimizeToTrayMode === 'never'}
+                  onChange={(event) =>
+                    onUpdateSettings({
+                      minimizeToTrayMode: event.target.value as MinimizeToTrayMode,
+                    })
+                  }
+                  className="bg-studio-950 border border-studio-700 rounded-lg px-3 py-1.5 text-xs text-white disabled:opacity-50"
+                >
+                  <option value="when-active">Solo si hay descargas activas</option>
+                  <option value="always">Siempre</option>
+                </select>
+              </div>
+            </div>
+          </div>
         </div>
 
         {/* Filename Template Editor */}

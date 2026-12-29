@@ -34,10 +34,14 @@ interface DeezerTrackFull extends DeezerTrackSummary {
 export class DeezerProvider {
   public readonly name = 'deezer' as const;
 
-  public async searchTracks(query: string, limit = 12): Promise<UnifiedTrackResult[]> {
+  public async searchTracks(
+    query: string,
+    limit = 12,
+    offset = 0
+  ): Promise<UnifiedTrackResult[]> {
     const encoded = encodeURIComponent(query.trim());
     const data = await fetchJson<{ data?: DeezerTrackSummary[]; error?: { message: string } }>(
-      `https://api.deezer.com/search?q=${encoded}&limit=${limit}`,
+      `https://api.deezer.com/search?q=${encoded}&limit=${limit}&index=${Math.max(0, offset)}`,
       { timeoutMs: 9000 }
     );
 

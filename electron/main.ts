@@ -1,7 +1,14 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { Readable } from 'node:stream';
-import { app, BrowserWindow, protocol } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  Menu,
+  Notification,
+  protocol,
+  Tray,
+} from 'electron';
 import { registerIpcHandlers, ServiceContainer } from './ipc';
 import { AppUpdaterService } from './services/appUpdater';
 import { BinaryManager } from './services/binaryManager';
@@ -13,6 +20,8 @@ import { MetaSearchService } from './services/providers/metaSearchService';
 import { YtDlpProvider } from './services/providers/ytdlpProvider';
 import { SettingsStore } from './services/settingsStore';
 import { AudioTagger } from './services/tagger';
+import { WaveformService } from './services/waveformService';
+import { DownloadTask } from '../shared/types';
 
 // Prevent unexpected async errors from popping blocking OS dialogs
 process.on('uncaughtException', (err) => {
@@ -36,6 +45,101 @@ protocol.registerSchemesAsPrivileged([
 ]);
 
 let mainWindow: BrowserWindow | null = null;
+let tray: Tray | null = null;
+let runtimeServices: ServiceContainer | null = null;
+let isAppQuitting = false;
+const notifiedAlbumBatches = new Set<string>();
+
+function showMainWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    mainWindow = createMainWindow();
+  }
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+function updateTrayMenu(services: ServiceContainer): void {
+  if (!tray) return;
+  const queueIsPaused = services.downloadManager.isQueuePaused();
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: 'Mostrar Luengo', click: showMainWindow },
+      { type: 'separator' },
+      {
+        label: queueIsPaused ? 'Reanudar cola' : 'Pausar cola',
+        click: () => {
+          services.downloadManager.toggleQueuePaused();
+          updateTrayMenu(services);
+        },
+      },
+      { type: 'separator' },
+      {
+        label: 'Salir',
+        click: () => {
+          isAppQuitting = true;
+          services.downloadManager.flushQueueState();
+          app.quit();
+        },
+      },
+    ])
+  );
+}
+
+function createSystemTray(services: ServiceContainer): void {
+  if (process.platform !== 'win32' || tray) return;
+  const iconPath = app.isPackaged
+    ? path.join(process.resourcesPath, 'icon.ico')
+    : path.join(app.getAppPath(), 'build', 'icon.ico');
+  if (!fs.existsSync(iconPath)) {
+    console.error(`[tray] No se encontró el icono de bandeja: ${iconPath}`);
+    return;
+  }
+  tray = new Tray(iconPath);
+  tray.setToolTip('Luengo Music Downloader');
+  tray.on('double-click', showMainWindow);
+  updateTrayMenu(services);
+}
+
+function notifyCompletedAlbums(services: ServiceContainer, tasks: DownloadTask[]): void {
+  if (
+    !services.settingsStore.get().notifyOnAlbumComplete ||
+    !Notification.isSupported()
+  ) {
+    return;
+  }
+
+  const grouped = new Map<string, DownloadTask[]>();
+  for (const task of tasks) {
+    const album = task.albumContext;
+    if (!album) continue;
+    const group = grouped.get(album.batchId) || [];
+    group.push(task);
+    grouped.set(album.batchId, group);
+  }
+
+  for (const [batchId, albumTasks] of grouped) {
+    const album = albumTasks[0].albumContext;
+    if (
+      !album ||
+      notifiedAlbumBatches.has(batchId) ||
+      albumTasks.length < album.totalTracks ||
+      !albumTasks.every((task) => task.stage === 'completed')
+    ) {
+      continue;
+    }
+
+    notifiedAlbumBatches.add(batchId);
+    try {
+      new Notification({
+        title: 'Álbum completado',
+        body: `Álbum completado: ${album.albumName} - ${album.artist} (${album.totalTracks} temas)`,
+      }).show();
+    } catch (error) {
+      console.error('[notification] No se pudo mostrar la notificación de álbum:', error);
+    }
+  }
+}
 
 function getMimeForExt(ext: string): string {
   switch (ext.toLowerCase()) {
@@ -129,6 +233,7 @@ function buildServices(): ServiceContainer {
     libraryStore
   );
   const appUpdater = new AppUpdaterService(settingsStore);
+  const waveformService = new WaveformService(binaryManager);
 
   return {
     settingsStore,
@@ -140,6 +245,7 @@ function buildServices(): ServiceContainer {
     dspAnalyzer,
     tagger,
     downloadManager,
+    waveformService,
     appUpdater,
   };
 }
@@ -172,6 +278,26 @@ function createMainWindow(): BrowserWindow {
     },
   });
 
+  win.on('close', (event) => {
+    if (process.platform !== 'win32' || isAppQuitting || !runtimeServices || !tray) return;
+    const minimizeMode = runtimeServices.settingsStore.get().minimizeToTrayMode;
+    const hasDownloads = runtimeServices.downloadManager
+      .getTasks()
+      .some(
+        (task) =>
+          task.stage !== 'completed' &&
+          task.stage !== 'failed' &&
+          task.stage !== 'cancelled'
+      );
+    if (minimizeMode === 'always' || (minimizeMode === 'when-active' && hasDownloads)) {
+      event.preventDefault();
+      win.hide();
+    }
+  });
+  win.on('closed', () => {
+    if (mainWindow === win) mainWindow = null;
+  });
+
   const devUrl = process.env.VITE_DEV_SERVER_URL;
   if (devUrl) {
     win.loadURL(devUrl);
@@ -188,15 +314,20 @@ if (!gotSingleLock) {
 } else {
   app.on('second-instance', () => {
     if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.focus();
+      showMainWindow();
     }
   });
 
   app.whenReady().then(async () => {
     setupLocalMediaProtocol();
     const services = buildServices();
+    runtimeServices = services;
     registerIpcHandlers(services, () => mainWindow);
+    services.downloadManager.onTasksUpdated((tasks) => {
+      updateTrayMenu(services);
+      notifyCompletedAlbums(services, tasks);
+    });
+    createSystemTray(services);
     mainWindow = createMainWindow();
 
     // Background engine verification / auto-install + optional update checks on startup
@@ -206,7 +337,14 @@ if (!gotSingleLock) {
         .ensureInstalledAndUpdated({
           checkUpdates: settings.autoCheckEngineUpdatesOnStartup,
         })
-        .catch(() => {});
+        .then(() =>
+          settings.autoCheckYtDlpUpdatesOnStartup
+            ? services.binaryManager.checkYtDlpUpdate()
+            : undefined
+        )
+        .catch((error) =>
+          console.error('[yt-dlp] No se pudo verificar actualizaciones al iniciar:', error)
+        );
 
       if (settings.autoCheckAppUpdatesOnStartup && app.isPackaged) {
         services.appUpdater.checkForUpdates().catch(() => {});
@@ -216,8 +354,19 @@ if (!gotSingleLock) {
     app.on('activate', () => {
       if (BrowserWindow.getAllWindows().length === 0) {
         mainWindow = createMainWindow();
+      } else {
+        showMainWindow();
       }
     });
+  });
+
+  app.on('before-quit', () => {
+    isAppQuitting = true;
+    runtimeServices?.downloadManager.flushQueueState();
+    if (tray) {
+      tray.destroy();
+      tray = null;
+    }
   });
 
   app.on('window-all-closed', () => {

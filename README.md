@@ -115,19 +115,21 @@ luengo-audio-suite/
 2. **Explorar & Buscar (`SearchView.tsx`):**
    - Acepta **texto libre** (canción, artista, álbum, remix) o **cualquier URL pegada** (Spotify, Apple Music, Deezer, YouTube, YouTube Music, SoundCloud, Bandcamp, Mixcloud).
    - **Smart Match automático:** Si pegás un link cerrado (ej. Spotify/Apple Music/Deezer) o descargás una ficha de catálogo, extrae la metadata oficial HD (Título, Artista, Álbum, Año, ISRC, BPM, Sello y Portada `1200x1200`) y localiza automáticamente el mejor audio completo en **Bandcamp**, **YouTube Official Audio / Topic** y **SoundCloud**, priorizando duración exacta (`Δ 0s–2s`) y filtrando previews cortos de 30 segundos.
+   - **Ordenamiento y paginación:** Ordená por relevancia, álbum, título, artista o año; `Cargar más resultados` solicita páginas adicionales donde el proveedor lo permite.
+   - **Discografía de artista:** Buscá y elegí el artista exacto de Spotify, filtrá/ordená su discografía, abrí un álbum para ver el tracklist completo y encolá una canción o el álbum entero con el formato y DSP configurados. El álbum completo se guarda en una subcarpeta `<Álbum> - <Artista>`; las canciones individuales siguen en la carpeta de salida normal.
    - **Pestañas de filtro rápido:** Filtrá resultados al instante por `Todos`, `Spotify`, `Deezer`, `iTunes`, `YouTube`, `Bandcamp`, `SoundCloud` o `MusicBrainz`.
 3. **Modal de Formatos, Metadata HD y Letras (`FormatInspectorModal.tsx`):**
    - **Pestaña 1 (Formatos Reales & Calidades):** Permite alternar entre hasta 6 fuentes candidatas de Smart Match, inspecciona en vivo con `yt-dlp -J` todos los **Streams Nativos Originales (`COPIA DIRECTA`)** y ofrece los **8 Presets Master de FFmpeg (`RECODIFICADO VÍA FFMPEG`)**.
    - **Pestaña 2 (Metadata HD, BPM, Key & LUFS):** Permite editar todas las etiquetas antes de descargar (o re-etiquetar un archivo local) y pulsar *Auto-Completar desde Deezer + iTunes + MusicBrainz*.
    - **Pestaña 3 (Letras Sincronizadas `.LRC`):** Obtiene letras sincronizadas `[mm:ss.xx]` y planas desde `LRCLIB`, permite editarlas y elegir si incrustarlas en el audio (`USLT`/`SYLT`) y/o guardar archivo `.lrc`.
 4. **Cola de Descargas (`DownloadsView.tsx`):**
-   - Ejecuta de **1 a 5 descargas simultáneas** mostrando cada fase (`En Cola` → `Smart Match` → `Descargando` → `FFmpeg Audio` → `DSP BPM/Key/LUFS` → `Tags HD & .LRC` → `Completado`), velocidad `MiB/s`, `ETA` y **failover automático** (si cae la fuente #1, prueba sola las fuentes de respaldo #2, #3, #4).
+   - Ejecuta de **1 a 5 descargas simultáneas** mostrando cada fase (`En Cola` → `Smart Match` → `Descargando` → `FFmpeg Audio` → `DSP BPM/Key/LUFS` → `Tags HD & .LRC` → `Completado`), velocidad `MiB/s`, `ETA` y **failover automático**. La cola se persiste al cerrar y permite recuperar trabajos interrumpidos; los fallos pueden reintentarse desde una de las tres mejores fuentes alternativas sin perder el destino del álbum.
 5. **Biblioteca & Historial (`LibraryView.tsx`):**
    - Buscador instantáneo por título, artista, ISRC, BPM o clave **Camelot** (ej. escribir `8A` filtra todas tus pistas en `8A`), reproducción local completa (`luengo-media://`), botón **`Importar & Analizar Audio Local`** y editor **`Re-Tag / DSP`**.
 6. **Centro Actualizaciones y Ajustes del Estudio (`UpdatesAndSettingsView.tsx`):**
-   - Gestión de actualizaciones independientes para motores (`yt-dlp` Stable/Nightly + `FFmpeg`) y para el instalador `.exe` (`electron-updater`), más configuración completa del estudio.
+   - Gestión de actualizaciones independientes para motores (`yt-dlp` Stable/Nightly + `FFmpeg`) y para el instalador `.exe` (`electron-updater`). Incluye verificación y actualización segura de `yt-dlp.exe`, preferencias de notificaciones de álbumes y cierre a la bandeja del sistema.
 7. **MiniPlayer Inferior (`MiniPlayer.tsx`):**
-   - Reproductor integrado para escuchar previews de 30s, streams completos inspeccionados o tus archivos descargados sin salir de la aplicación.
+   - Reproductor integrado para escuchar previews de 30s, streams completos inspeccionados o tus archivos descargados sin salir de la aplicación. La reproducción local muestra una waveform con seek por clic/arrastre y usa la barra simple como fallback.
 
 ---
 
@@ -243,14 +245,7 @@ Configurables en **Ajustes del Estudio → Plantilla Personalizable de Nombre de
 > La API JSON pública de GitHub (`https://api.github.com/...`) tiene un límite de **60 consultas por hora por dirección IP pública** sin autenticar. Si compartís IP pública (CGNAT de tu proveedor de internet, VPN) o pulsás repetidamente *"Buscar actualizaciones"*, GitHub puede responder temporalmente `HTTP 403 (API rate limit exceeded)`.
 
 1. **No bloquea tus descargas:** Si los motores ya figuran como **`ACTIVO`**, podés seguir buscando y descargando música normalmente (la cola usa los binarios locales sin consultar `api.github.com`).
-2. **Solución inmediata para actualizar `yt-dlp.exe` sin pasar por `api.github.com`:**
-   - Las descargas directas de binarios en `github.com` **no consumen cuota de la API JSON**. Podés abrir PowerShell y ejecutar el actualizador propio del binario:
-     ```powershell
-     & "$env:APPDATA\luengo-audio-suite\bin\yt-dlp.exe" -U
-     ```
-   - O bajar `yt-dlp.exe` desde `https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp.exe` y guardarlo en `%APPDATA%\luengo-audio-suite\bin\yt-dlp.exe`.
-3. **Estrategias de mitigación adicionales para futuras releases (`v1.0.1.0+`):**
-   - Cachear `lastCheckedAt` para consultar actualizaciones automáticas como máximo una vez cada 12 horas, hacer fallback directo a `/releases/latest/download/yt-dlp.exe` ante un `403`, o permitir un token de lectura opcional (sube el límite a 5.000 consultas/hora).
+2. **Actualizador dedicado de `yt-dlp.exe`:** En *Centro Actualizaciones*, consultá la versión instalada y la release oficial del canal elegido. La app descarga a un temporal, verifica el ejecutable y el checksum oficial cuando está disponible, y reemplaza el binario solo cuando no hay descargas activas. La verificación silenciosa al iniciar es opcional y viene desactivada.
 
 ### 5.3 ¿Qué Debe Hacer un Usuario Final si YouTube o SoundCloud Deja de Funcionar?
 

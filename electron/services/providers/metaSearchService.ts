@@ -1,6 +1,9 @@
 import {
   SearchMode,
   SearchResponse,
+  SpotifyAlbumDetail,
+  SpotifyAlbumPage,
+  SpotifyArtist,
   SourcePlatform,
   StreamSourceCandidate,
   TrackMetadata,
@@ -29,9 +32,11 @@ export class MetaSearchService {
 
   public async searchUnified(
     rawQuery: string,
-    mode: SearchMode = 'unified'
+    mode: SearchMode = 'unified',
+    offset = 0
   ): Promise<SearchResponse> {
     const query = rawQuery.trim();
+    const safeOffset = Math.max(0, Math.floor(offset));
     const providerStatus: SearchResponse['providerStatus'] = {};
 
     if (!query) {
@@ -64,6 +69,9 @@ export class MetaSearchService {
         };
         return { name, items };
       } catch (err) {
+        if (name === 'spotify') {
+          console.error('[spotify]', err);
+        }
         providerStatus[name] = {
           ok: false,
           count: 0,
@@ -77,21 +85,27 @@ export class MetaSearchService {
     if (mode === 'unified' || mode === 'catalog') {
       if (this.spotify.hasClientCredentials()) {
         catalogTasks.push(
-          wrapProvider('spotify', () => this.spotify.searchTracksOfficial(query, 12))
+          wrapProvider('spotify', () =>
+            this.spotify.searchTracksOfficial(query, 10, safeOffset)
+          )
         );
       }
       catalogTasks.push(
-        wrapProvider('deezer', () => this.deezer.searchTracks(query, 12))
+        wrapProvider('deezer', () => this.deezer.searchTracks(query, 10, safeOffset))
       );
+      if (safeOffset === 0) {
+        catalogTasks.push(
+          wrapProvider('itunes', () => this.itunes.searchTracks(query, 12))
+        );
+      }
       catalogTasks.push(
-        wrapProvider('itunes', () => this.itunes.searchTracks(query, 12))
-      );
-      catalogTasks.push(
-        wrapProvider('musicbrainz', () => this.musicBrainz.searchRecordings(query, 6))
+        wrapProvider('musicbrainz', () =>
+          this.musicBrainz.searchRecordings(query, 10, safeOffset)
+        )
       );
     }
 
-    if (mode === 'unified' || mode === 'extractors') {
+    if (safeOffset === 0 && (mode === 'unified' || mode === 'extractors')) {
       extractorTask = wrapProvider('yt-dlp', () =>
         this.ytdlp.searchMultiExtractors(query, 5)
       );
@@ -135,7 +149,30 @@ export class MetaSearchService {
       isSmartMatchUrl: false,
       results: combinedResults,
       providerStatus,
+      nextOffset: safeOffset + 10,
+      hasMoreResults:
+        (mode === 'unified' || mode === 'catalog') &&
+        catalogGroups.some(
+          (group) =>
+            ['spotify', 'deezer', 'musicbrainz'].includes(group.name) &&
+            group.items.length === 10
+        ),
     };
+  }
+
+  public searchSpotifyArtists(query: string): Promise<SpotifyArtist[]> {
+    return this.spotify.searchArtistsOfficial(query);
+  }
+
+  public getSpotifyArtistAlbums(
+    artistId: string,
+    offset = 0
+  ): Promise<SpotifyAlbumPage> {
+    return this.spotify.getArtistAlbumsOfficial(artistId, offset);
+  }
+
+  public getSpotifyAlbumDetail(albumId: string): Promise<SpotifyAlbumDetail> {
+    return this.spotify.getAlbumDetailOfficial(albumId);
   }
 
   private mergeAndInterleaveExtractors(

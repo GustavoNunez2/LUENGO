@@ -8,6 +8,9 @@ import {
   LibraryItem,
   RetagRequest,
   SearchMode,
+  SpotifyAlbumDetail,
+  SpotifyAlbumPage,
+  SpotifyArtist,
   TrackMetadata,
   UnifiedTrackResult,
 } from '../shared/types';
@@ -21,6 +24,7 @@ import { MetaSearchService } from './services/providers/metaSearchService';
 import { YtDlpProvider } from './services/providers/ytdlpProvider';
 import { SettingsStore } from './services/settingsStore';
 import { AudioTagger } from './services/tagger';
+import { WaveformService } from './services/waveformService';
 
 export interface ServiceContainer {
   settingsStore: SettingsStore;
@@ -32,6 +36,7 @@ export interface ServiceContainer {
   dspAnalyzer: DspAnalyzer;
   tagger: AudioTagger;
   downloadManager: DownloadManager;
+  waveformService: WaveformService;
   appUpdater: AppUpdaterService;
 }
 
@@ -59,12 +64,36 @@ export function registerIpcHandlers(
   });
 
   // Search & Resolution
-  ipcMain.handle('search:unified', (_e, query: string, mode?: SearchMode) =>
-    services.metaSearch.searchUnified(query, mode)
+  ipcMain.handle(
+    'search:unified',
+    (_e, query: string, mode?: SearchMode, offset?: number) =>
+      services.metaSearch.searchUnified(query, mode, offset)
+  );
+
+  ipcMain.handle('search:spotifyArtists', (_e, query: string): Promise<SpotifyArtist[]> =>
+    services.metaSearch.searchSpotifyArtists(query)
+  );
+
+  ipcMain.handle(
+    'search:spotifyArtistAlbums',
+    (_e, artistId: string, offset?: number): Promise<SpotifyAlbumPage> =>
+      services.metaSearch.getSpotifyArtistAlbums(artistId, offset)
+  );
+
+  ipcMain.handle(
+    'search:spotifyAlbumDetail',
+    (_e, albumId: string): Promise<SpotifyAlbumDetail> =>
+      services.metaSearch.getSpotifyAlbumDetail(albumId)
   );
 
   ipcMain.handle('search:candidates', (_e, track: UnifiedTrackResult) =>
     services.metaSearch.resolveCandidatesForTrack(track)
+  );
+
+  ipcMain.handle(
+    'audio:waveform',
+    (_e, filePath: string, bars?: number) =>
+      services.waveformService.getWaveform(filePath, bars)
   );
 
   ipcMain.handle('formats:inspect', (_e, sourceUrl: string) =>
@@ -80,9 +109,12 @@ export function registerIpcHandlers(
   );
 
   // Downloads
-  ipcMain.handle('downloads:enqueue', (_e, req: DownloadRequest) =>
-    services.downloadManager.enqueue(req)
-  );
+  ipcMain.handle('downloads:enqueue', (_e, req: DownloadRequest) => {
+    if (req.outputSubdir !== undefined && typeof req.outputSubdir !== 'string') {
+      throw new Error('La subcarpeta de descarga debe ser texto');
+    }
+    return services.downloadManager.enqueue(req);
+  });
 
   ipcMain.handle('downloads:list', () => services.downloadManager.getTasks());
 
@@ -94,6 +126,13 @@ export function registerIpcHandlers(
     services.downloadManager.retry(taskId);
   });
 
+  ipcMain.handle(
+    'downloads:retryWithSource',
+    (_e, taskId: string, sourceUrl: string) => {
+      services.downloadManager.retryWithSource(taskId, sourceUrl);
+    }
+  );
+
   ipcMain.handle('downloads:remove', (_e, taskId: string) => {
     services.downloadManager.remove(taskId);
   });
@@ -101,6 +140,19 @@ export function registerIpcHandlers(
   ipcMain.handle('downloads:clearCompleted', () => {
     services.downloadManager.clearCompleted();
   });
+
+  ipcMain.handle('downloads:recoveryStatus', () =>
+    services.downloadManager.getQueueRecoveryStatus()
+  );
+  ipcMain.handle('downloads:resumePersisted', () =>
+    services.downloadManager.resumePersistedQueue()
+  );
+  ipcMain.handle('downloads:discardPersisted', () =>
+    services.downloadManager.discardPersistedQueue()
+  );
+  ipcMain.handle('downloads:togglePaused', () =>
+    services.downloadManager.toggleQueuePaused()
+  );
 
   // Library & Local DSP / Re-Tagging
   ipcMain.handle('library:list', () => services.libraryStore.getAll());
@@ -285,12 +337,41 @@ export function registerIpcHandlers(
     return res.status;
   });
 
-  ipcMain.handle('binaries:installOrUpdate', (_e, force?: boolean) =>
-    services.binaryManager.ensureInstalledAndUpdated({
-      checkUpdates: true,
-      forceReinstall: Boolean(force),
-    })
+  ipcMain.handle('binaries:installOrUpdate', async (_e, force?: boolean) => {
+    if (services.downloadManager.getActiveDownloadCount() > 0) {
+      throw new Error('Esperá a que terminen las tareas activas antes de actualizar los motores');
+    }
+    const wasPaused = services.downloadManager.isQueuePaused();
+    services.downloadManager.setQueuePaused(true);
+    try {
+      return await services.binaryManager.ensureInstalledAndUpdated({
+        checkUpdates: true,
+        forceReinstall: Boolean(force),
+      });
+    } finally {
+      services.downloadManager.setQueuePaused(wasPaused);
+    }
+  });
+
+  ipcMain.handle('binaries:checkYtDlpUpdate', () =>
+    services.binaryManager.checkYtDlpUpdate()
   );
+
+  ipcMain.handle('binaries:updateYtDlp', async () => {
+    if (services.downloadManager.getActiveDownloadCount() > 0) {
+      throw new Error('Esperá a que terminen las descargas activas antes de actualizar yt-dlp');
+    }
+    const wasPaused = services.downloadManager.isQueuePaused();
+    services.downloadManager.setQueuePaused(true);
+    try {
+      if (services.downloadManager.getActiveDownloadCount() > 0) {
+        throw new Error('Hay una descarga activa; no se puede reemplazar yt-dlp ahora');
+      }
+      return await services.binaryManager.updateYtDlpOnly();
+    } finally {
+      services.downloadManager.setQueuePaused(wasPaused);
+    }
+  });
 
   // App Auto-Updater
   ipcMain.handle('updater:getState', () => services.appUpdater.getState());

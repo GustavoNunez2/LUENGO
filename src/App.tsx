@@ -14,11 +14,13 @@ import {
 import {
   AppSettings,
   AppUpdateState,
+  AlbumDownloadContext,
   BinarySuiteStatus,
   DownloadTask,
   ExportFormatSelection,
   LibraryItem,
   LyricsResult,
+  QueueRecoveryStatus,
   SearchMode,
   SearchResponse,
   TrackMetadata,
@@ -30,6 +32,7 @@ import { AppUpdateModal } from './components/AppUpdateModal';
 import { DownloadsView } from './components/DownloadsView';
 import { FormatInspectorModal } from './components/FormatInspectorModal';
 import { LibraryView } from './components/LibraryView';
+import { QueueRecoveryModal } from './components/QueueRecoveryModal';
 import { ActivePlayerTrack, MiniPlayer } from './components/MiniPlayer';
 import { SearchView } from './components/SearchView';
 import { ThemePresetsView } from './components/ThemePresetsView';
@@ -55,6 +58,7 @@ export const App: React.FC = () => {
     defaultConversionPreset: 'mp3_320',
     ytDlpChannel: 'stable',
     autoCheckEngineUpdatesOnStartup: true,
+    autoCheckYtDlpUpdatesOnStartup: false,
     autoCheckAppUpdatesOnStartup: true,
     embedLyricsInTags: true,
     saveLrcSidecar: true,
@@ -64,6 +68,8 @@ export const App: React.FC = () => {
     githubRepo: 'LUENGO',
     spotifyClientId: '',
     spotifyClientSecret: '',
+    notifyOnAlbumComplete: true,
+    minimizeToTrayMode: 'never',
     uiPreset: 'brutalism',
     uiThemeMode: 'dark',
   });
@@ -72,6 +78,7 @@ export const App: React.FC = () => {
   const [appUpdateState, setAppUpdateState] = useState<AppUpdateState | null>(null);
   const [isUpdateModalOpen, setIsUpdateModalOpen] = useState(false);
   const [downloads, setDownloads] = useState<DownloadTask[]>([]);
+  const [queueRecovery, setQueueRecovery] = useState<QueueRecoveryStatus | null>(null);
   const [library, setLibrary] = useState<LibraryItem[]>([]);
 
   const [searchState, setSearchState] = useState<SearchResponse | null>(null);
@@ -123,6 +130,12 @@ export const App: React.FC = () => {
       .then(handleAppUpdateState)
       .catch(() => {});
     window.luengoApi.getDownloads().then(setDownloads).catch(() => {});
+    window.luengoApi
+      .getQueueRecoveryStatus()
+      .then((status) => {
+        setQueueRecovery(status.pendingCount > 0 ? status : null);
+      })
+      .catch((error) => console.error('No se pudo consultar la cola anterior:', error));
     window.luengoApi.getLibrary().then(setLibrary).catch(() => {});
 
     const unsubDownloads = window.luengoApi.onDownloadsUpdated((tasks) => {
@@ -148,12 +161,25 @@ export const App: React.FC = () => {
     };
   }, []);
 
-  const handleExecuteSearch = async (query: string, mode: SearchMode) => {
+  const handleExecuteSearch = async (
+    query: string,
+    mode: SearchMode,
+    offset = 0
+  ) => {
     setSearching(true);
     setSearchError(null);
     try {
-      const res = await window.luengoApi.searchUnified(query, mode);
-      setSearchState(res);
+      const res = await window.luengoApi.searchUnified(query, mode, offset);
+      if (offset > 0) {
+        setSearchState((current) => {
+          if (!current || current.query !== query) return res;
+          const byId = new Map(current.results.map((track) => [track.id, track]));
+          for (const track of res.results) byId.set(track.id, track);
+          return { ...res, results: Array.from(byId.values()) };
+        });
+      } else {
+        setSearchState(res);
+      }
     } catch (err) {
       setSearchError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -194,6 +220,48 @@ export const App: React.FC = () => {
       runLocalDsp: settings.runLocalDspOnDownload,
     });
     showToast(`Descarga rápida iniciada (${format.label}): ${track.metadata.title}`);
+  };
+
+  const handleQuickDownloadAlbum = async (
+    tracks: UnifiedTrackResult[],
+    outputSubdir: string,
+    albumMetadata: Omit<AlbumDownloadContext, 'batchId'>
+  ) => {
+    const format = buildPresetSelection(settings.defaultConversionPreset);
+    const albumContext: AlbumDownloadContext = {
+      ...albumMetadata,
+      batchId: crypto.randomUUID(),
+    };
+    for (const track of tracks) {
+      await window.luengoApi.enqueueDownload({
+        track,
+        outputSubdir,
+        albumContext,
+        format,
+        embedLyrics: settings.embedLyricsInTags,
+        saveLrcSidecar: settings.saveLrcSidecar,
+        runLocalDsp: settings.runLocalDspOnDownload,
+      });
+    }
+    showToast(`Agregadas ${tracks.length} canciones a la cola (${format.label})`);
+  };
+
+  const handleResumePersistedQueue = async () => {
+    try {
+      await window.luengoApi.resumePersistedQueue();
+      setQueueRecovery(null);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'No se pudo reanudar la cola');
+    }
+  };
+
+  const handleDiscardPersistedQueue = async () => {
+    try {
+      await window.luengoApi.discardPersistedQueue();
+      setQueueRecovery(null);
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'No se pudo descartar la cola');
+    }
   };
 
   const activeDownloadsCount = downloads.filter(
@@ -393,6 +461,7 @@ export const App: React.FC = () => {
               onPlayPreview={(pt) => setPlayerTrack(pt)}
               onOpenInspector={(tr) => setInspectorTrack(tr)}
               onQuickDownload={handleQuickDownload}
+              onQuickDownloadAlbum={handleQuickDownloadAlbum}
               onOpenSettings={() => setActiveNav('settings')}
             />
           )}
@@ -403,6 +472,9 @@ export const App: React.FC = () => {
               maxConcurrent={settings.maxConcurrentDownloads}
               onCancel={(id) => window.luengoApi.cancelDownload(id)}
               onRetry={(id) => window.luengoApi.retryDownload(id)}
+              onRetryWithSource={(id, sourceUrl) =>
+                window.luengoApi.retryDownloadWithSource(id, sourceUrl)
+              }
               onRemove={(id) => window.luengoApi.removeDownload(id)}
               onClearCompleted={() => window.luengoApi.clearCompletedDownloads()}
               onOpenFolder={(fp) => window.luengoApi.openInFolder(fp)}
@@ -472,6 +544,16 @@ export const App: React.FC = () => {
                 setBinaryStatus(st);
                 showToast('Verificación de motores en GitHub Releases completada');
               }}
+              onCheckYtDlpUpdate={async () => {
+                const st = await window.luengoApi.checkYtDlpUpdate();
+                setBinaryStatus(st);
+              }}
+              onUpdateYtDlp={async () => {
+                const st = await window.luengoApi.updateYtDlp();
+                setBinaryStatus(st);
+                if (!st.lastError) showToast('yt-dlp se actualizó correctamente');
+                return st;
+              }}
               onInstallOrUpdateEngines={async (force) => {
                 const st = await window.luengoApi.installOrUpdateEngines(force);
                 setBinaryStatus(st);
@@ -498,6 +580,14 @@ export const App: React.FC = () => {
         onClose={() => setPlayerTrack(null)}
         onOpenFormatSelector={(tr) => setInspectorTrack(tr)}
       />
+
+      {queueRecovery && (
+        <QueueRecoveryModal
+          pendingCount={queueRecovery.pendingCount}
+          onResume={handleResumePersistedQueue}
+          onDiscard={handleDiscardPersistedQueue}
+        />
+      )}
 
       {/* Format & Metadata Inspector Modal */}
       {(inspectorTrack || retagItem) && (
