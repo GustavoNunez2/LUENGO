@@ -2,9 +2,9 @@
 
 **Owner / Autor:** **Gustavo Nuñez**
 
-[![Version](https://img.shields.io/badge/version-v1.0.0.0-06b6d4?style=for-the-badge)](https://github.com/GustavoNunez2/luengo-audio-suite/releases)
+[![Version](https://img.shields.io/badge/version-v1.0.0.0-06b6d4?style=for-the-badge)](https://github.com/GustavoNunez2/LUENGO/releases)
 [![Owner](https://img.shields.io/badge/owner-Gustavo%20Nu%C3%B1ez-ec4899?style=for-the-badge)](https://github.com/GustavoNunez2)
-[![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011%20(x64)-8b5cf6?style=for-the-badge)](https://github.com/GustavoNunez2/luengo-audio-suite/releases)
+[![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011%20(x64)-8b5cf6?style=for-the-badge)](https://github.com/GustavoNunez2/LUENGO/releases)
 [![DSP Engine](https://img.shields.io/badge/DSP-FFT%20BPM%20%2B%20Camelot%20%2B%20EBU%20R128-10b981?style=for-the-badge)](#sec-4)
 [![Auto Update](https://img.shields.io/badge/Auto--Update-GitHub%20Releases%20%2B%20Sidecars-f59e0b?style=for-the-badge)](#sec-5)
 
@@ -274,7 +274,7 @@ El proyecto ya viene configurado con versionado Windows de 4 segmentos **`v1.0.0
 - **`electron-builder.yml`:**
   - `buildVersion: "1.0.0.0"` (graba `1.0.0.0` en los metadatos internos PE del `.exe` de Windows).
   - `artifactName: "Luengo-Music-Downloader-Setup-v${buildVersion}.${ext}"` (genera el instalador **`Luengo-Music-Downloader-Setup-v1.0.0.0.exe`**).
-  - `publish`: preconfigurado de fábrica hacia **`owner: GustavoNunez2`** y **`repo: luengo-audio-suite`** (tanto en `electron-builder.yml` como en `settingsStore.ts`).
+  - `publish`: preconfigurado de fábrica hacia **`owner: GustavoNunez2`** y **`repo: LUENGO`** (tanto en `electron-builder.yml` como en `settingsStore.ts`).
 
 ---
 
@@ -311,7 +311,7 @@ El instalador quedará listo para compartir en:
 
 ### 6.4 Subir a GitHub desde Visual Studio / VS Code y Publicar Nuevas Versiones Automáticas
 
-1. Creá el repositorio **Público** `luengo-audio-suite` en tu cuenta `https://github.com/GustavoNunez2/luengo-audio-suite`.
+1. Creá el repositorio **Público** `luengo-audio-suite` en tu cuenta `https://github.com/GustavoNunez2/LUENGO`.
 2. En GitHub, entrá a **`Settings → Actions → General → Workflow permissions`**, elegí **`Read and write permissions`** y guardá.
 3. Hacé el commit y push inicial desde Visual Studio / VS Code (o por terminal a la rama `main`).
 4. **Cómo lanzar la release `v1.0.0.0` (y futuras actualizaciones como `v1.0.1.0`) para tus amigos:**

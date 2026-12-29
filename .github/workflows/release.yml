@@ -3,8 +3,8 @@ name: Build & Publish Windows Release
 on:
   push:
     tags:
-      - 'v*.*.*.*'
       - 'v*.*.*'
+      - 'v*.*.*.*'
   workflow_dispatch:
 
 permissions:
@@ -27,6 +27,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Sync version from Git tag
+        run: node scripts/sync-version.mjs
+
       - name: Typecheck codebase
         run: npm run typecheck
 
@@ -34,24 +37,5 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $parts = "$env:GITHUB_REPOSITORY".Split("/")
-          $owner = $parts[0]
-          $repo = $parts[1]
-
-          # Soporta tags de 4 dígitos Windows (ej. v1.0.0.0) y SemVer de 3 dígitos (ej. v1.0.0)
-          $rawTag = "$env:GITHUB_REF_NAME".TrimStart("v")
-          $verSegments = $rawTag.Split(".")
-          if ($verSegments.Length -ge 4) {
-            $buildVer = "$($verSegments[0]).$($verSegments[1]).$($verSegments[2]).$($verSegments[3])"
-            $semver = "$($verSegments[0]).$($verSegments[1]).$($verSegments[2])"
-            npm version $semver --no-git-tag-version --allow-same-version
-          } elseif ($verSegments.Length -eq 3) {
-            $semver = $rawTag
-            $buildVer = "$rawTag.0"
-            npm version $semver --no-git-tag-version --allow-same-version
-          } else {
-            $buildVer = "1.0.0.0"
-          }
-
           npm run build
-          npx electron-builder --win nsis --publish always -c.buildVersion=$buildVer -c.publish.provider=github -c.publish.owner=$owner -c.publish.repo=$repo -c.publish.releaseType=release
+          npx electron-builder --win nsis --publish always

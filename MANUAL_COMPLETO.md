@@ -32,7 +32,7 @@
   - `DownloadManager` concurrente (1 a 5 descargas) con mutex anti-colisión y failover automático entre hasta 5 fuentes candidatas.
   - `DspAnalyzer` + `dspWorker.ts` (`worker_threads`): FFT de flujo espectral multibanda (`0.1 BPM`), Cromagrama de 4096 muestras (Key estándar + Rueda Camelot) y medición EBU R128 (`LUFS` / `dBTP`).
   - `AudioTagger`: `node-id3` (MP3) + contenedores FFmpeg (`FLAC`, `WAV CDJ`, `M4A`, `OPUS`, `OGG`), normalizador de portadas JPEG RGB Baseline y letras `.lrc`.
-  - `BinaryManager` (`%APPDATA%\luengo-audio-suite\bin`) + `AppUpdaterService` (`electron-updater` vía GitHub Releases `GustavoNunez2/luengo-audio-suite`).
+  - `BinaryManager` (`%APPDATA%\luengo-audio-suite\bin`) + `AppUpdaterService` (`electron-updater` vía GitHub Releases `GustavoNunez2/LUENGO`).
 
 #### Carpetas Reales en Windows
 
@@ -112,14 +112,14 @@
 
 - **Versionado `v1.0.0.0` activo:**
   - `package.json`: `"version": "1.0.0"` (SemVer para `electron-updater`) + `"displayVersion": "1.0.0.0"`.
-  - `electron-builder.yml`: `buildVersion: "1.0.0.0"`, instalador `Luengo-Music-Downloader-Setup-v1.0.0.0.exe`, `owner: GustavoNunez2`, `repo: luengo-audio-suite`.
+  - `electron-builder.yml`: `buildVersion: "1.0.0.0"`, instalador `Luengo-Music-Downloader-Setup-v1.0.0.0.exe`, `owner: GustavoNunez2`, `repo: LUENGO`.
   - `settingsStore.ts`: preconfigurado de fábrica con `githubOwner: 'GustavoNunez2'`.
 - **Compilar instalador local:**
   ```powershell
   npm.cmd run dist:win
   ```
 - **Publicar release automática en GitHub Actions:**
-  Activar `Read and write permissions` en *Settings → Actions → General* del repo `GustavoNunez2/luengo-audio-suite`, hacer push del código y subir el tag:
+  Activar `Read and write permissions` en *Settings → Actions → General* del repo `GustavoNunez2/LUENGO`, hacer push del código y subir el tag:
   ```powershell
   git tag v1.0.0.0
   git push origin main --tags

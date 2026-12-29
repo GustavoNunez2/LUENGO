@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import { URL } from 'node:url';
 
 export const APP_USER_AGENT =
-  'LuengoAudioSuite/1.0.0.0 (Windows NT 10.0; Win64; x64; +https://github.com/GustavoNunez2/luengo-audio-suite)';
+  'LuengoMusicDownloader/1.0.0.0 (Windows NT 10.0; Win64; x64; +https://github.com/GustavoNunez2/LUENGO)';
 
 export interface HttpFetchOptions {
   headers?: Record<string, string>;

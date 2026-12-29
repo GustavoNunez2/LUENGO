@@ -49,7 +49,7 @@ export const App: React.FC = () => {
     runLocalDspOnDownload: true,
     writeCamelotToKeyTag: true,
     githubOwner: 'GustavoNunez2',
-    githubRepo: 'luengo-audio-suite',
+    githubRepo: 'LUENGO',
     spotifyClientId: '',
     spotifyClientSecret: '',
   });

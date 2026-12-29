@@ -37,7 +37,7 @@ nsis:
   runAfterFinish: true
 
 publish:
-  - provider: github
-    owner: GustavoNunez2
-    repo: luengo-audio-suite
-    releaseType: release
+  provider: github
+  owner: GustavoNunez2
+  repo: LUENGO
+  releaseType: release

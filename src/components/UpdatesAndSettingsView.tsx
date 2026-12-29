@@ -693,7 +693,7 @@ export const UpdatesAndSettingsView: React.FC<UpdatesAndSettingsViewProps> = ({
                 onChange={(e) =>
                   onUpdateSettings({ githubRepo: e.target.value })
                 }
-                placeholder="luengo-audio-suite"
+                placeholder="LUENGO"
                 className="w-full bg-studio-950 border border-studio-700 rounded-lg px-3 py-2 text-xs font-mono text-white focus:outline-none focus:border-cyan-400"
               />
             </div>
